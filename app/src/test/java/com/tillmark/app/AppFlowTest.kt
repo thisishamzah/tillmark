@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -73,10 +74,17 @@ abstract class AppFlow {
         waitFor("Nothing recorded yet")
     }
 
+    private fun waitForKeypad() = screen.waitUntil("the keypad is open", 10_000) {
+        screen.onAllNodes(hasContentDescription("Equals")).fetchSemanticsNodes().isNotEmpty()
+    }
+
     protected fun addEntry(button: String, amount: String, party: String, category: String) {
         tap(button)
         waitFor("New entry")
-        type("Amount", amount)
+        waitForKeypad()
+        val names = mapOf('+' to "Plus", '.' to "Point")
+        for (key in amount) names[key]?.let(::tapIcon) ?: tap(key.toString())
+        tap("Done")
         listOf("Customer or supplier" to party, "Category" to category).forEach { (label, value) ->
             screen.onNode(hasSetTextAction() and hasText(label)).performScrollTo().performTextInput(value)
         }

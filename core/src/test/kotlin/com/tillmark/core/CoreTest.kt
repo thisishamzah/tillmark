@@ -52,6 +52,21 @@ class CoreTest {
     }
 
     @Test
+    fun `keypad builds sums and ignores keys that make no sense`() {
+        fun typed(keys: String) = keys.split(' ').fold("") { text, key -> Calculator.press(text, key) }
+        assertEquals("120+35.5", typed("1 2 0 + 3 5 . 5"))
+        assertEquals("155.5", typed("1 2 0 + 3 5 . 5 ="))
+        assertEquals("12×", typed("1 2 + − ×"))
+        assertEquals("", typed("+ ÷"))
+        assertEquals("0.25", typed(". 2 5 5 ."))
+        assertEquals("5", typed("0 00 5"))
+        assertEquals("100", typed("1 00 7 ⌫"))
+        assertEquals("", typed("9 9 C"))
+        assertEquals("7÷0", typed("7 ÷ 0 ="))
+        assertEquals(12000L, Money.parse("120+"))
+    }
+
+    @Test
     fun `parses amounts and sums`() {
         assertEquals(125050L, Money.parse("1,250.50"))
         assertEquals(19100L, Money.parse("120+35.5*2"))
@@ -62,7 +77,7 @@ class CoreTest {
 
     @Test
     fun `rejects what is not a positive amount`() {
-        listOf("", "0", "abc", "5-9", "1/0", "1..2", "12+", "-5", "1000000000000").forEach {
+        listOf("", "0", "abc", "5-9", "1/0", "1..2", "-5", "1000000000000").forEach {
             assertNull(it, Money.parse(it))
         }
     }

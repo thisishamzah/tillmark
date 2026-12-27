@@ -42,12 +42,14 @@ object Money {
     }
 
     /**
-     * Reads what the person typed, including sums such as `120+35.5*2`.
+     * Reads what the person typed, including sums such as `120+35.5*2`. An operator left at the
+     * end is ignored, so `120+` counts as 120.
      * Returns null when the text is not a positive amount the app can store.
      */
     fun parse(text: String): Long? {
         val clean = text.filterNot { it.isWhitespace() || it == ',' }
             .replace('×', '*').replace('÷', '/').replace('−', '-')
+            .trimEnd('+', '-', '*', '/')
         if (clean.isEmpty()) return null
         val value = runCatching { Expression(clean).evaluate() }.getOrNull() ?: return null
         val minor = value.movePointRight(2).setScale(0, RoundingMode.HALF_UP)

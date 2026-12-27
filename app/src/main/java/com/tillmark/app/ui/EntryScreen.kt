@@ -56,11 +56,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -68,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tillmark.app.AppViewModel
 import com.tillmark.app.R
 import com.tillmark.app.data.BookSummary
+import com.tillmark.core.Calculator
 import com.tillmark.core.Entry
 import com.tillmark.core.Money
 import java.time.LocalDate
@@ -102,6 +104,8 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
     var isSaving by remember { mutableStateOf(false) }
     var dialog by rememberSaveable { mutableStateOf<EntryDialog?>(null) }
     val amountFocus = remember { FocusRequester() }
+    val focus = LocalFocusManager.current
+    var showKeypad by remember { mutableStateOf(false) }
 
     LaunchedEffect(entryId) {
         if (!isLoaded) {
@@ -160,6 +164,7 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
 
     fun leave() { if (isChanged) dialog = EntryDialog.DISCARD else onDone() }
     BackHandler { leave() }
+    BackHandler(showKeypad) { focus.clearFocus() }
 
     fun attach(photo: Uri) = model.attach(photo) { receipt = it; isChanged = true }
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(::attach) }
@@ -181,20 +186,32 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
             )
         },
         bottomBar = {
-            Row(
+            Column(
                 Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                val shape = RoundedCornerShape(12.dp)
-                if (entryId == 0L) {
-                    OutlinedButton({ save(addAnother = true) }, Modifier.weight(1f).height(52.dp), shape = shape) {
-                        Text("Save, add another")
-                    }
+                if (showKeypad) {
+                    Keypad(
+                        onKey = {
+                            amount = Calculator.press(amount, it)
+                            isChanged = true
+                            showAmountError = false
+                        },
+                        onDone = { focus.clearFocus() },
+                    )
                 }
-                Button(
-                    { save(addAnother = false) }, Modifier.weight(1f).height(52.dp), enabled = isLoaded, shape = shape,
-                    colors = ButtonDefaults.buttonColors(accent, Color.White),
-                ) { Text("Save") }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val shape = RoundedCornerShape(12.dp)
+                    if (entryId == 0L) {
+                        OutlinedButton({ save(addAnother = true) }, Modifier.weight(1f).height(52.dp), shape = shape) {
+                            Text("Save, add another")
+                        }
+                    }
+                    Button(
+                        { save(addAnother = false) }, Modifier.weight(1f).height(52.dp), enabled = isLoaded, shape = shape,
+                        colors = ButtonDefaults.buttonColors(accent, Color.White),
+                    ) { Text("Save") }
+                }
             }
         },
     ) { padding ->
@@ -208,8 +225,10 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
             }
             val parsed = Money.parse(amount)
             OutlinedTextField(
-                amount, { amount = it.take(40); isChanged = true; showAmountError = false },
-                Modifier.fillMaxWidth().focusRequester(amountFocus),
+                amount, {},
+                Modifier.fillMaxWidth().focusRequester(amountFocus).onFocusChanged { showKeypad = it.isFocused },
+                // The calculator keypad types here, so the system keyboard stays away.
+                readOnly = true,
                 label = { Text("Amount") },
                 prefix = { if (settings.symbol.isNotEmpty()) Text(settings.symbol + " ") },
                 textStyle = MaterialTheme.typography.headlineMedium.figures,
@@ -220,7 +239,6 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
                         Money.isSum(amount) && parsed != null -> Text("= ${settings.format(parsed)}")
                     }
                 },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                 singleLine = true,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
