@@ -41,6 +41,7 @@ fun TillmarkNavigation(model: AppViewModel) {
                 BooksScreen(
                     model,
                     onOpen = { nav.navigate("book/$it") },
+                    onOverview = { nav.navigate("overview") },
                     onSettings = { nav.navigate("settings") },
                 )
             }
@@ -69,6 +70,9 @@ fun TillmarkNavigation(model: AppViewModel) {
                     startsAsIn = arguments.getBoolean("isIn"),
                     onDone = { nav.popBackStack("book/{id}", inclusive = false) },
                 )
+            }
+            composable("overview") {
+                OverviewScreen(model, onBack = { nav.popBackStack("books", inclusive = false) })
             }
             composable("settings") {
                 SettingsScreen(

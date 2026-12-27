@@ -13,11 +13,11 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One zip file holding every book, entry and receipt photo. */
+/** One zip file holding every book, entry and attached file. */
 class Backup(
     private val context: Context,
     private val database: AppDatabase,
-    private val receipts: Receipts,
+    private val files: AttachmentStore,
 ) {
     private val dao = database.dao()
 
@@ -27,7 +27,7 @@ class Backup(
         for (book in dao.allBooks()) {
             val entries = JSONArray()
             for (entry in dao.entriesNow(book.id)) {
-                entry.receipt?.let { photos += receipts.file(it) }
+                entry.attachments.forEach { photos += files.file(it.file) }
                 entries.put(entry.toJson())
             }
             books.put(
@@ -54,7 +54,7 @@ class Backup(
 
     /**
      * Adds the books in the file next to the ones already here and returns how many were added.
-     * Photos get new names, so nothing on the phone is overwritten.
+     * Files get new names, so nothing on the phone is overwritten.
      */
     suspend fun import(source: Uri): Int = withContext(Dispatchers.IO) {
         var data: JSONObject? = null
@@ -67,8 +67,8 @@ class Backup(
                     if (item.name == DATA_FILE) {
                         data = JSONObject(zip.readBytes().decodeToString())
                     } else if (item.name.startsWith(PHOTO_FOLDER) && !item.isDirectory) {
-                        val name = receipts.newName()
-                        receipts.file(name).outputStream().use { zip.copyTo(it) }
+                        val name = files.newName(item.name.substringAfterLast('.'))
+                        files.file(name).outputStream().use { zip.copyTo(it) }
                         newNames[item.name.removePrefix(PHOTO_FOLDER)] = name
                     }
                 }
@@ -81,7 +81,7 @@ class Backup(
             }
             books.length()
         } catch (failure: Exception) {
-            newNames.values.forEach { receipts.file(it).delete() }
+            newNames.values.forEach { files.file(it).delete() }
             throw failure
         }
     }
@@ -98,7 +98,7 @@ class Backup(
         val entries = json.getJSONArray("entries")
         for (i in 0 until entries.length()) {
             val item = entries.getJSONObject(i)
-            dao.insertEntry(
+            val entryId = dao.insertEntry(
                 EntryEntity(
                     bookId = bookId,
                     isIn = item.getBoolean("isIn"),
@@ -109,11 +109,25 @@ class Backup(
                     remark = item.optString("remark"),
                     category = item.optString("category"),
                     mode = item.optString("mode"),
-                    receipt = photoNames[item.optString("receipt")],
                 ),
             )
+            dao.insertAttachments(readAttachments(item, photoNames).map { it.copy(entryId = entryId) })
         }
     }
+
+    /** Backups from version 1 have a single "receipt" photo instead of a list. */
+    private fun readAttachments(item: JSONObject, newNames: Map<String, String>): List<AttachmentEntity> {
+        val list = item.optJSONArray("attachments")
+            ?: return listOfNotNull(newNames[item.optString("receipt")]?.let { AttachmentEntity(0, 0, it, "Receipt photo") })
+        return (0 until list.length()).map(list::getJSONObject).mapNotNull { saved ->
+            newNames[saved.getString("file")]?.let { AttachmentEntity(0, 0, it, saved.getString("name")) }
+        }
+    }
+
+    private fun EntryWithAttachments.toJson() = entry.toJson().put(
+        "attachments",
+        JSONArray(attachments.map { JSONObject().put("file", it.file).put("name", it.name) }),
+    )
 
     private fun EntryEntity.toJson() = JSONObject()
         .put("isIn", isIn)
@@ -124,10 +138,9 @@ class Backup(
         .put("remark", remark)
         .put("category", category)
         .put("mode", mode)
-        .put("receipt", receipt)
 
     private companion object {
-        const val VERSION = 1
+        const val VERSION = 2
         const val DATA_FILE = "tillmark.json"
         const val PHOTO_FOLDER = "receipts/"
     }

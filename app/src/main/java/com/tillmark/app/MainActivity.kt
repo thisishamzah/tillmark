@@ -14,8 +14,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // A restored screen may hold a photo that is not saved with an entry yet.
-        if (savedInstanceState == null) model.cleanUpReceipts()
+        // A restored screen may hold a file that is not saved with an entry yet.
+        if (savedInstanceState == null) model.cleanUpFiles()
         setContent {
             TillmarkTheme { TillmarkNavigation(model) }
         }

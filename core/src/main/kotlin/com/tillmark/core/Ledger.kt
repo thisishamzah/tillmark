@@ -3,6 +3,11 @@ package com.tillmark.core
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
 
+/** A photo or PDF kept with an entry. [file] is its name in the app's storage and [name] is what people see. */
+data class Attachment(val file: String, val name: String) {
+    val isPdf: Boolean get() = file.endsWith(".pdf")
+}
+
 /**
  * One line in a book. The date and time are the ones on the person's clock when the
  * money moved, so an entry stays on its day when the phone changes time zone.
@@ -18,7 +23,7 @@ data class Entry(
     val remark: String = "",
     val category: String = "",
     val mode: String = "",
-    val receipt: String? = null,
+    val attachments: List<Attachment> = emptyList(),
 ) {
     val signedMinor: Long get() = if (isIn) amountMinor else -amountMinor
 }

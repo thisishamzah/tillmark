@@ -1,5 +1,6 @@
 package com.tillmark.app.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,11 +17,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -49,7 +52,7 @@ import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BooksScreen(model: AppViewModel, onOpen: (Long) -> Unit, onSettings: () -> Unit) {
+fun BooksScreen(model: AppViewModel, onOpen: (Long) -> Unit, onOverview: () -> Unit, onSettings: () -> Unit) {
     val books by model.books.collectAsStateWithLifecycle()
     val settings by model.settings.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
@@ -59,7 +62,10 @@ fun BooksScreen(model: AppViewModel, onOpen: (Long) -> Unit, onSettings: () -> U
         topBar = {
             TopAppBar(
                 title = { Text("Tillmark") },
-                actions = { BarIcon(R.drawable.ic_settings, "Settings", onSettings) },
+                actions = {
+                    BarIcon(R.drawable.ic_chart, "Overview", onOverview)
+                    BarIcon(R.drawable.ic_settings, "Settings", onSettings)
+                },
                 colors = bandBarColors(),
             )
         },
@@ -76,7 +82,7 @@ fun BooksScreen(model: AppViewModel, onOpen: (Long) -> Unit, onSettings: () -> U
         val all = books ?: return@Scaffold
         val shown = all.filter { it.name.contains(query.trim(), ignoreCase = true) }
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(bottom = 96.dp)) {
-            item { Overview(all, settings) }
+            item { Balances(all, settings, onOverview) }
             if (all.size > 5) {
                 item {
                     OutlinedTextField(
@@ -92,7 +98,7 @@ fun BooksScreen(model: AppViewModel, onOpen: (Long) -> Unit, onSettings: () -> U
                 item {
                     EmptyNote(
                         "Start your first book",
-                        "Keep one book for each shop, job, truck or customer. Everything you record stays on this phone.",
+                        "Keep one book for each shop, job, truck or customer. Your books stay on this phone.",
                     )
                 }
             } else if (shown.isEmpty()) {
@@ -111,7 +117,7 @@ fun BooksScreen(model: AppViewModel, onOpen: (Long) -> Unit, onSettings: () -> U
 }
 
 @Composable
-private fun Overview(books: List<BookSummary>, settings: Settings) {
+private fun Balances(books: List<BookSummary>, settings: Settings, onOverview: () -> Unit) {
     val colors = LocalMoneyColors.current
     val owed = books.filter { it.isPerson && it.balanceMinor < 0 }.sumOf { -it.balanceMinor }
     val owing = books.filter { it.isPerson && it.balanceMinor > 0 }.sumOf { it.balanceMinor }
@@ -127,6 +133,13 @@ private fun Overview(books: List<BookSummary>, settings: Settings) {
                 BandFigure("Owed to you", settings.format(owed))
                 BandFigure("You owe", settings.format(owing))
             }
+        }
+        if (books.any { it.entryCount > 0 }) {
+            OutlinedButton(
+                onOverview, Modifier.padding(top = 14.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.onBand),
+                border = BorderStroke(1.dp, colors.onBand.copy(alpha = 0.6f)),
+            ) { Text("See totals and trends") }
         }
     }
 }

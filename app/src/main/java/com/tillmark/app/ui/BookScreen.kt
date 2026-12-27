@@ -166,7 +166,7 @@ fun BookScreen(
     if (deleting && current != null) {
         ConfirmDialog(
             "Delete ${current.name}?",
-            "Its ${all.size} entries and receipt photos are deleted for good. Save a backup first if you may need them.",
+            "Its ${all.size} entries and attached files are deleted for good. Save a backup first if you may need them.",
             "Delete book",
             onConfirm = {
                 onBack()
@@ -288,7 +288,7 @@ private fun NamePicker(any: String, names: List<String>, selected: String?, onPi
 }
 
 @Composable
-private fun Picker(label: String, isOn: Boolean, options: List<Pair<String, () -> Unit>>) {
+fun Picker(label: String, isOn: Boolean, options: List<Pair<String, () -> Unit>>) {
     var open by remember { mutableStateOf(false) }
     Box {
         FilterChip(isOn, { open = true }, { Text(label, maxLines = 1) })
@@ -360,8 +360,8 @@ private fun EntryRow(line: LedgerLine, settings: Settings, onClick: () -> Unit) 
                     details, Modifier.weight(1f, fill = false), quiet, style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
-                if (entry.receipt != null) {
-                    Icon(painterResource(R.drawable.ic_receipt), "Has a receipt", Modifier.padding(start = 6.dp).size(16.dp), quiet)
+                if (entry.attachments.isNotEmpty()) {
+                    Icon(painterResource(R.drawable.ic_receipt), "Has attachments", Modifier.padding(start = 6.dp).size(16.dp), quiet)
                 }
             }
         }
@@ -390,7 +390,7 @@ private fun Summary(entries: List<Entry>, settings: Settings) {
 }
 
 @Composable
-private fun Bars(title: String, slices: List<Slice>, settings: Settings, color: Color, amount: (Totals) -> Long) {
+fun Bars(title: String, slices: List<Slice>, settings: Settings, color: Color, amount: (Totals) -> Long) {
     if (slices.isEmpty()) return
     val largest = slices.maxOf { amount(it.totals) }.coerceAtLeast(1)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

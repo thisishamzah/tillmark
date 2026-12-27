@@ -1,14 +1,6 @@
 package com.tillmark.app.ui
 
-import android.content.ActivityNotFoundException
-import android.graphics.Bitmap
-import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -48,9 +40,10 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -58,22 +51,20 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tillmark.app.AppViewModel
 import com.tillmark.app.R
 import com.tillmark.app.data.BookSummary
+import com.tillmark.core.Attachment
 import com.tillmark.core.Calculator
 import com.tillmark.core.Entry
 import com.tillmark.core.Money
 import java.time.LocalDate
 import java.time.LocalTime
+import kotlinx.coroutines.launch
 
 private val starterModes = listOf("Cash", "Card", "Bank transfer")
 private val starterCategories = listOf("Sales", "Supplies", "Wages", "Rent", "Transport", "Food")
@@ -93,7 +84,10 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
     var remark by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("") }
     var mode by rememberSaveable { mutableStateOf("") }
-    var receipt by rememberSaveable { mutableStateOf<String?>(null) }
+    var attachments by rememberSaveable(stateSaver = AttachmentListSaver) { mutableStateOf(emptyList<Attachment>()) }
+    val readings = remember { mutableStateMapOf<String, Reading>() }
+    // The suggestion that was used or ignored. It comes back once another receipt changes it.
+    var settledSuggestion by rememberSaveable { mutableStateOf<String?>(null) }
     // Null means "whenever it is saved", so a screen left open does not record a stale time.
     var epochDay by rememberSaveable { mutableStateOf<Long?>(null) }
     var minuteOfDay by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -120,7 +114,7 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
             remark = stored.remark
             category = stored.category
             mode = stored.mode
-            receipt = stored.receipt
+            attachments = stored.attachments
             epochDay = stored.date.toEpochDay()
             minuteOfDay = stored.minuteOfDay
             isLoaded = true
@@ -135,7 +129,7 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
             entryId, bookId, isIn, amountMinor,
             epochDay?.let(LocalDate::ofEpochDay) ?: LocalDate.now(),
             minuteOfDay ?: (now.hour * 60 + now.minute),
-            party.trim(), remark.trim(), category.trim(), mode.trim(), receipt,
+            party.trim(), remark.trim(), category.trim(), mode.trim(), attachments,
         )
     }
 
@@ -153,7 +147,9 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
                 amount = ""
                 party = ""
                 remark = ""
-                receipt = null
+                attachments = emptyList()
+                readings.clear()
+                settledSuggestion = null
                 isChanged = false
                 amountFocus.requestFocus()
             } else {
@@ -166,14 +162,13 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
     BackHandler { leave() }
     BackHandler(showKeypad) { focus.clearFocus() }
 
-    fun attach(photo: Uri) = model.attach(photo) { receipt = it; isChanged = true }
-    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(::attach) }
-    var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
-    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
-        val uri = cameraUri
-        if (taken && uri != null) attach(uri)
+    val work = rememberCoroutineScope()
+    fun read(attachment: Attachment) {
+        readings[attachment.file] = Reading.Busy
+        work.launch {
+            readings[attachment.file] = model.readReceipt(attachment)
+        }
     }
-    var hasCamera by remember { mutableStateOf(true) }
 
     val accent = LocalMoneyColors.current.let { if (isIn) it.inButton else it.outButton }
     Scaffold(
@@ -263,22 +258,37 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
                 mode = it
                 isChanged = true
             }
-            ReceiptSection(
-                model, receipt, hasCamera,
-                onCamera = {
-                    val uri = model.receipts.newCameraUri()
-                    cameraUri = uri
-                    try {
-                        takePhoto.launch(uri)
-                    } catch (_: ActivityNotFoundException) {
-                        hasCamera = false
-                    }
+            AttachmentSection(
+                model, attachments, readings, settings.readsOnline,
+                onAdd = {
+                    attachments = attachments + it
+                    isChanged = true
+                    read(it)
                 },
-                onGallery = {
-                    pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                onRead = ::read,
+                onRemove = {
+                    attachments = attachments - it
+                    readings.remove(it.file)
+                    isChanged = true
                 },
-                onRemove = { receipt = null; isChanged = true },
             )
+            val suggestion = ReceiptSuggestion.of(attachments, readings)
+            if (suggestion != null && suggestion.toString() != settledSuggestion) {
+                val date = suggestion.date.takeIf { epochDay == null }
+                val shop = suggestion.shop.takeIf { party.isBlank() }
+                SuggestionCard(
+                    suggestion, date, shop, settings,
+                    onFill = {
+                        if (suggestion.amounts.isNotEmpty()) amount = suggestion.amountText
+                        date?.let { epochDay = it.toEpochDay() }
+                        shop?.let { party = it }
+                        showAmountError = false
+                        isChanged = true
+                        settledSuggestion = suggestion.toString()
+                    },
+                    onDismiss = { settledSuggestion = suggestion.toString() },
+                )
+            }
         }
     }
 
@@ -352,38 +362,6 @@ private fun SuggestingField(label: String, value: String, suggestions: List<Stri
             }
         }
     }
-}
-
-@Composable
-private fun ReceiptSection(
-    model: AppViewModel, receipt: String?, hasCamera: Boolean,
-    onCamera: () -> Unit, onGallery: () -> Unit, onRemove: () -> Unit,
-) {
-    var isOpen by remember { mutableStateOf(false) }
-    Text("Receipt", style = MaterialTheme.typography.titleMedium)
-    if (receipt == null) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (hasCamera) OutlinedButton(onCamera) { Text("Take photo") }
-            OutlinedButton(onGallery) { Text("Choose photo") }
-        }
-        return
-    }
-    val photo by produceState<Bitmap?>(null, receipt) { value = model.receipts.load(receipt) }
-    photo?.let {
-        Image(
-            it.asImageBitmap(), "Receipt photo, tap to enlarge", contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxWidth().height(180.dp).clickable { isOpen = true },
-        )
-        if (isOpen) {
-            Dialog({ isOpen = false }, DialogProperties(usePlatformDefaultWidth = false)) {
-                Image(
-                    it.asImageBitmap(), "Receipt photo, tap to close", contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize().background(Color.Black).clickable { isOpen = false },
-                )
-            }
-        }
-    }
-    TextButton(onRemove) { Text("Remove receipt") }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

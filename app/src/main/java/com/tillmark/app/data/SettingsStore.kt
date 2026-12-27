@@ -14,6 +14,8 @@ data class Settings(
     val grouping: Grouping,
     val currencyCode: String = "",
     val hasCents: Boolean = true,
+    /** True sends receipts to Claude. False reads them on the phone. */
+    val readsOnline: Boolean = false,
 ) {
     fun format(minor: Long): String = Money.format(minor, symbol, grouping, hasCents)
 
@@ -32,6 +34,7 @@ class SettingsStore(context: Context) {
             putString("grouping", settings.grouping.name)
             putString("currency", settings.currencyCode)
             putBoolean("cents", settings.hasCents)
+            putBoolean("readsOnline", settings.readsOnline)
         }
         state.value = settings
     }
@@ -40,12 +43,13 @@ class SettingsStore(context: Context) {
         val locale = Locale.getDefault()
         val grouping = Grouping.entries.find { it.name == prefs.getString("grouping", null) }
             ?: if (locale.country in LAKH_COUNTRIES) Grouping.LAKHS else Grouping.THOUSANDS
+        val readsOnline = prefs.getBoolean("readsOnline", false)
         val symbol = prefs.getString("symbol", null)
         if (symbol == null) {
-            val start = Settings("", grouping)
+            val start = Settings("", grouping, readsOnline = readsOnline)
             return Currencies.local(locale)?.let(start::with) ?: start
         }
-        return Settings(symbol, grouping, prefs.getString("currency", null).orEmpty(), prefs.getBoolean("cents", true))
+        return Settings(symbol, grouping, prefs.getString("currency", null).orEmpty(), prefs.getBoolean("cents", true), readsOnline)
     }
 
     private companion object {

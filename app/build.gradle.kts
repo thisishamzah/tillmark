@@ -14,8 +14,10 @@ android {
         applicationId = "com.tillmark.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
+        // Phones. The text reader ships native code for each kind of processor.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     // Kept in the project so test builds from any computer can update each other. Not for the Play Store.
@@ -38,6 +40,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    // Compressed code makes the download about half the size.
+    packaging.jniLibs.useLegacyPackaging = true
+    packaging.dex.useLegacyPackaging = true
 
     buildFeatures {
         compose = true
@@ -65,10 +71,15 @@ dependencies {
     implementation(libs.navigation.compose)
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
+    implementation(libs.mlkit.text)
+    implementation(libs.anthropic)
+    // The Claude library brings an older one than the app's Kotlin.
+    implementation(libs.kotlin.reflect)
     ksp(libs.room.compiler)
     debugImplementation(libs.compose.ui.test.manifest)
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test)
     testImplementation(libs.robolectric)
     testImplementation(libs.junit)
+    testImplementation(libs.okhttp.mockwebserver)
 }
