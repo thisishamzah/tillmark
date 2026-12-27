@@ -1,0 +1,7 @@
+<resources>
+    <color name="brand">#4A1D45</color>
+    <color name="window">#FFFFFF</color>
+    <style name="Theme.Tillmark" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window</item>
+    </style>
+</resources>
