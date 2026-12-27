@@ -5,10 +5,12 @@ import android.graphics.Canvas
 import android.graphics.Color
 import com.tillmark.app.data.Settings
 import com.tillmark.app.export.PdfReport
+import com.tillmark.core.BookKind
 import com.tillmark.core.Entry
 import com.tillmark.core.EntryFilter
 import com.tillmark.core.Grouping
 import com.tillmark.core.Ledger
+import com.tillmark.core.TextMessage
 import java.io.File
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
@@ -44,5 +46,25 @@ class PdfPageTest {
             file.outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
         }
         assertEquals(3, page)
+    }
+
+    @Test
+    fun statementEndsWithTheWholeDebtEvenWhenFiltered() {
+        val today = LocalDate.of(2026, 12, 27)
+        val entries = listOf(
+            Entry(1, 1, false, 45_000, today.minusDays(40), 600, remark = "Bulk order"),
+            Entry(2, 1, true, 50_000, today.minusDays(5), 600, remark = "Bank transfer"),
+            Entry(3, 1, false, 27_500, today.minusDays(1), 600, remark = "Cakes and bread"),
+        )
+        val lines = Ledger.lines(entries, EntryFilter(), today)
+        val settings = Settings("$", Grouping.THOUSANDS)
+        val report = PdfReport("Maya Catering", "All time", lines.asReversed(), settings, BookKind.PERSON, lines.first().balanceMinor)
+        val picture = Bitmap.createBitmap(PdfReport.WIDTH * 2, PdfReport.HEIGHT, Bitmap.Config.ARGB_8888)
+        report.drawPage(Canvas(picture).apply { drawColor(Color.WHITE); scale(2f, 2f) }, 1, 0)
+        File("build/screenshots/statement.png").outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+
+        val payments = lines.filter { it.entry.isIn }
+        val message = TextMessage.write("Maya Catering", "Received", payments, BookKind.PERSON, lines.first().balanceMinor, settings::format)
+        assertTrue(message, message.contains("Maya Catering owes: $225.00"))
     }
 }

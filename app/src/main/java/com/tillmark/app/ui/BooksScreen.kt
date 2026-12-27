@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,18 +19,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,98 +40,81 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.tillmark.app.AppViewModel
 import com.tillmark.app.R
 import com.tillmark.app.data.BookSummary
 import com.tillmark.app.data.Settings
+import com.tillmark.core.BookKind
 import kotlin.math.abs
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BooksScreen(model: AppViewModel, onOpen: (Long) -> Unit, onOverview: () -> Unit, onSettings: () -> Unit) {
-    val books by model.books.collectAsStateWithLifecycle()
-    val settings by model.settings.collectAsStateWithLifecycle()
+fun BooksTab(books: List<BookSummary>, settings: Settings, onOpen: (Long) -> Unit, onOverview: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
-    var adding by rememberSaveable { mutableStateOf(false) }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Tillmark") },
-                actions = {
-                    BarIcon(R.drawable.ic_chart, "Overview", onOverview)
-                    BarIcon(R.drawable.ic_settings, "Settings", onSettings)
-                },
-                colors = bandBarColors(),
-            )
-        },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { adding = true },
-                icon = { Icon(painterResource(R.drawable.ic_plus), "New book") },
-                text = { Text("New book") },
-                containerColor = LocalMoneyColors.current.marigold,
-                contentColor = Color(0xFF34102F),
-            )
-        },
-    ) { padding ->
-        val all = books ?: return@Scaffold
-        val shown = all.filter { it.name.contains(query.trim(), ignoreCase = true) }
-        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(bottom = 96.dp)) {
-            item { Balances(all, settings, onOverview) }
-            if (all.size > 5) {
-                item {
-                    OutlinedTextField(
-                        query, { query = it },
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        placeholder = { Text("Find a book") },
-                        leadingIcon = { Icon(painterResource(R.drawable.ic_search), null) },
-                        singleLine = true,
-                    )
-                }
+    val cashBooks = books.filter { it.kind == BookKind.BUSINESS }
+    val shown = cashBooks.filter { it.name.contains(query.trim(), ignoreCase = true) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
+        item { Balances(cashBooks, Owed.of(books), settings, onOverview) }
+        if (cashBooks.size > 5) item { FindField("Find a book", query) { query = it } }
+        if (cashBooks.isEmpty()) {
+            item {
+                EmptyNote(
+                    "Start your first book",
+                    "Keep one book for each shop, job or truck. People who owe you go in the Ledger. It all stays on this phone.",
+                )
             }
-            if (all.isEmpty()) {
-                item {
-                    EmptyNote(
-                        "Start your first book",
-                        "Keep one book for each shop, job, truck or customer. Your books stay on this phone.",
-                    )
-                }
-            } else if (shown.isEmpty()) {
-                item { EmptyNote("No book matches", "Try a shorter name.") }
-            }
-            items(shown, key = { it.id }) { book -> BookRow(book, settings) { onOpen(book.id) } }
+        } else if (shown.isEmpty()) {
+            item { EmptyNote("No book matches", "Try a shorter name.") }
         }
-    }
-
-    if (adding) {
-        BookDialog("New book", "", false, "Add", onDismiss = { adding = false }) { name, isPerson ->
-            adding = false
-            model.addBook(name, isPerson, onOpen)
-        }
+        items(shown, key = { it.id }) { book -> BookRow(book, countLabel(book), settings) { onOpen(book.id) } }
     }
 }
 
 @Composable
-private fun Balances(books: List<BookSummary>, settings: Settings, onOverview: () -> Unit) {
+fun FindField(hint: String, query: String, onChange: (String) -> Unit) = OutlinedTextField(
+    query, onChange, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+    placeholder = { Text(hint) }, leadingIcon = { Icon(painterResource(R.drawable.ic_search), null) }, singleLine = true,
+)
+
+fun countLabel(book: BookSummary) = if (book.entryCount == 1) "1 entry" else "${book.entryCount} entries"
+
+/** What everyone owes you, and what you owe everyone, kept apart because one does not pay for the other. */
+data class Owed(val toYouMinor: Long, val byYouMinor: Long) {
+    companion object {
+        fun of(books: List<BookSummary>): Owed {
+            val balances = books.filter { it.kind == BookKind.PERSON }.map { it.balanceMinor }
+            return Owed(-balances.filter { it < 0 }.sum(), balances.filter { it > 0 }.sum())
+        }
+    }
+}
+
+/** Shown on every main screen, at zero too, so nothing owed is as plain as something owed. */
+@Composable
+fun OwedRow(owed: Owed, settings: Settings) {
+    Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+        BandFigure("Owed to you", settings.format(owed.toYouMinor))
+        BandFigure("You owe", settings.format(owed.byYouMinor))
+    }
+}
+
+/** The colored top of a main screen: one figure, then anything that belongs with it. */
+@Composable
+fun Band(label: String, amount: String, more: @Composable ColumnScope.() -> Unit) {
     val colors = LocalMoneyColors.current
-    val owed = books.filter { it.isPerson && it.balanceMinor < 0 }.sumOf { -it.balanceMinor }
-    val owing = books.filter { it.isPerson && it.balanceMinor > 0 }.sumOf { it.balanceMinor }
     Column(Modifier.fillMaxWidth().background(colors.band).padding(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
-        Text("Across your business books", color = colors.onBand.copy(alpha = 0.8f))
+        Text(label, color = colors.onBand.copy(alpha = 0.8f))
         Text(
-            settings.format(books.filterNot { it.isPerson }.sumOf { it.balanceMinor }),
-            color = colors.onBand, style = MaterialTheme.typography.displaySmall.figures,
+            amount, color = colors.onBand, style = MaterialTheme.typography.displaySmall.figures,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
-        if (owed > 0 || owing > 0) {
-            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-                BandFigure("Owed to you", settings.format(owed))
-                BandFigure("You owe", settings.format(owing))
-            }
-        }
-        if (books.any { it.entryCount > 0 }) {
+        more()
+    }
+}
+
+@Composable
+private fun Balances(cashBooks: List<BookSummary>, owed: Owed, settings: Settings, onOverview: () -> Unit) {
+    val colors = LocalMoneyColors.current
+    Band("Across your business books", settings.format(cashBooks.sumOf { it.balanceMinor })) {
+        OwedRow(owed, settings)
+        if (cashBooks.any { it.entryCount > 0 }) {
             OutlinedButton(
                 onOverview, Modifier.padding(top = 14.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.onBand),
@@ -154,8 +134,8 @@ fun BandFigure(label: String, amount: String) {
 }
 
 @Composable
-private fun BookRow(book: BookSummary, settings: Settings, onClick: () -> Unit) {
-    val colors = LocalMoneyColors.current
+fun BookRow(book: BookSummary, note: String, settings: Settings, isLate: Boolean = false, onClick: () -> Unit) {
+    val isPerson = book.kind == BookKind.PERSON
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -173,17 +153,17 @@ private fun BookRow(book: BookSummary, settings: Settings, onClick: () -> Unit) 
         Column(Modifier.weight(1f)) {
             Text(book.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                if (book.entryCount == 1) "1 entry" else "${book.entryCount} entries",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                note, style = MaterialTheme.typography.bodyMedium,
+                color = if (isLate) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Column(horizontalAlignment = Alignment.End) {
             Text(
-                settings.format(if (book.isPerson) abs(book.balanceMinor) else book.balanceMinor),
+                settings.format(if (isPerson) abs(book.balanceMinor) else book.balanceMinor),
                 style = MaterialTheme.typography.titleMedium.figures,
-                color = balanceColor(book.balanceMinor, book.isPerson),
+                color = balanceColor(book.balanceMinor, isPerson),
             )
-            if (book.isPerson) {
+            if (isPerson) {
                 Text(
                     debtLabel(book.balanceMinor), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -213,11 +193,13 @@ fun balanceColor(balanceMinor: Long, isPerson: Boolean): Color {
 
 @Composable
 fun BookDialog(
-    title: String, startName: String, startIsPerson: Boolean, action: String,
-    onDismiss: () -> Unit, onSave: (String, Boolean) -> Unit,
+    title: String, startName: String, startKind: BookKind, action: String, canChangeKind: Boolean = false,
+    onDismiss: () -> Unit, onSave: (String, BookKind) -> Unit,
 ) {
     var name by rememberSaveable { mutableStateOf(startName) }
-    var isPerson by rememberSaveable { mutableStateOf(startIsPerson) }
+    var kind by rememberSaveable { mutableStateOf(startKind) }
+    val isPerson = kind == BookKind.PERSON
+    fun setPerson(isPerson: Boolean) { kind = if (isPerson) BookKind.PERSON else BookKind.BUSINESS }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -227,23 +209,23 @@ fun BookDialog(
                     name, { name = it.take(60) }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 )
-                Row(
-                    Modifier.fillMaxWidth().clickable { isPerson = !isPerson },
+                if (canChangeKind && startKind != BookKind.PERSONAL) Row(
+                    Modifier.fillMaxWidth().clickable { setPerson(!isPerson) },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("For one customer or supplier")
                         Text(
-                            "Shows the balance as what is owed.", style = MaterialTheme.typography.bodySmall,
+                            "Keeps it in the Ledger, with what is owed.", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Switch(isPerson, { isPerson = it })
+                    Switch(isPerson, ::setPerson)
                 }
             }
         },
-        confirmButton = { TextButton({ onSave(name, isPerson) }, enabled = name.isNotBlank()) { Text(action) } },
+        confirmButton = { TextButton({ onSave(name, kind) }, enabled = name.isNotBlank()) { Text(action) } },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
     )
 }

@@ -7,7 +7,9 @@ import com.tillmark.app.data.AttachmentStore
 import com.tillmark.app.data.Backup
 import com.tillmark.app.data.LedgerRepository
 import com.tillmark.core.Attachment
+import com.tillmark.core.BookKind
 import java.io.File
+import java.time.LocalDate
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.flow.first
@@ -27,10 +29,9 @@ import org.robolectric.annotation.Config
 class UpgradeTest {
     private val context = RuntimeEnvironment.getApplication()
 
-    @Test
-    fun oldDatabaseKeepsEntriesAndPhotos() {
+    private fun oldDatabase(version: Int, fill: (SQLiteDatabase) -> Unit) {
         val file = context.getDatabasePath("tillmark.db").apply { parentFile?.mkdirs() }
-        val schema = JSONObject(File("schemas/com.tillmark.app.data.AppDatabase/1.json").readText()).getJSONObject("database")
+        val schema = JSONObject(File("schemas/com.tillmark.app.data.AppDatabase/$version.json").readText()).getJSONObject("database")
         SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
             val tables = schema.getJSONArray("entities")
             for (i in 0 until tables.length()) {
@@ -44,10 +45,17 @@ class UpgradeTest {
             }
             val setup = schema.getJSONArray("setupQueries")
             for (i in 0 until setup.length()) db.execSQL(setup.getString(i))
+            fill(db)
+            db.version = version
+        }
+    }
+
+    @Test
+    fun oldDatabaseKeepsEntriesAndPhotos() {
+        oldDatabase(1) { db ->
             db.execSQL("INSERT INTO books VALUES (1, 'Corner shop', 0, 5, 6)")
             db.execSQL("INSERT INTO entries VALUES (7, 1, 0, 2550, 20000, 600, 'Farm', 'Eggs', 'Supplies', 'Cash', 'a.jpg')")
             db.execSQL("INSERT INTO entries VALUES (9, 1, 1, 9900, 20001, 610, '', '', '', '', NULL)")
-            db.version = 1
         }
         val database = AppDatabase.open(context)
         val repository = LedgerRepository(database.dao(), AttachmentStore(context))
@@ -63,6 +71,36 @@ class UpgradeTest {
             assertEquals(1, repository.entries(1).first().size)
             repository.save(entries[0])
             assertEquals(entries, repository.entries(1).first().sortedBy { it.id })
+        }
+        database.close()
+    }
+
+    @Test
+    fun peopleMoveToTheLedger() {
+        oldDatabase(2) { db ->
+            db.execSQL("INSERT INTO books (id, name, isPerson, createdAt, updatedAt) VALUES (1, 'Corner shop', 0, 5, 6), (2, 'Maya', 1, 5, 7)")
+            db.execSQL(
+                "INSERT INTO entries (id, bookId, isIn, amountMinor, epochDay, minuteOfDay, party, remark, category, mode) " +
+                    "VALUES (3, 2, 0, 4500, 20000, 600, '', 'Cakes', '', '')",
+            )
+            db.execSQL("INSERT INTO attachments (entryId, file, name) VALUES (3, 'b.pdf', 'Bill')")
+        }
+        val database = AppDatabase.open(context)
+        val repository = LedgerRepository(database.dao(), AttachmentStore(context))
+        runBlocking {
+            assertEquals(
+                mapOf("Corner shop" to BookKind.BUSINESS, "Maya" to BookKind.PERSON),
+                repository.books.first().associate { it.name to it.kind },
+            )
+            val entry = repository.entries(2).first().single()
+            assertEquals(listOf(Attachment("b.pdf", "Bill")), entry.attachments)
+            assertEquals(null, entry.due)
+            val due = LocalDate.of(2027, 1, 5)
+            repository.save(entry.copy(due = due))
+            assertEquals(due, repository.entry(3)!!.due)
+            repository.setLimit(1, "Food", 900)
+            repository.deleteBook(1)
+            assertTrue("limits go with their book", repository.limits(1).first().isEmpty())
         }
         database.close()
     }
@@ -95,11 +133,18 @@ class BackupFormatTest {
         assertEquals(3L, files.file(entry.attachments.single().file).length())
 
         val pdf = Attachment(files.newName("pdf"), "Invoice 12.pdf").also { files.file(it.file).writeText("%PDF") }
-        repository.save(entry.copy(attachments = entry.attachments + pdf))
+        val due = LocalDate.of(2027, 1, 5)
+        repository.save(entry.copy(attachments = entry.attachments + pdf, due = due))
+        repository.setLimit(shop.id, "", 50_000)
+        repository.setLimit(shop.id, "Food", 9_000)
+        repository.editBook(shop.id, shop.name, BookKind.PERSONAL)
         val new = File(context.cacheDir, "new.zip").apply { createNewFile() }
         backup.export(Uri.fromFile(new))
         backup.import(Uri.fromFile(new))
         val copy = repository.books.first().first { it.id != shop.id }
+        assertEquals(BookKind.PERSONAL, copy.kind)
+        assertEquals(mapOf("" to 50_000L, "Food" to 9_000L), repository.limits(copy.id).first())
+        assertEquals(due, repository.entries(copy.id).first().single().due)
         val copied = repository.entries(copy.id).first().single().attachments
         assertEquals(listOf("Receipt photo", "Invoice 12.pdf"), copied.map { it.name })
         assertTrue(copied[1].isPdf)

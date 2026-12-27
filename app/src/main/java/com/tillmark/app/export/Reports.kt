@@ -13,11 +13,14 @@ import android.text.TextPaint
 import android.text.TextUtils
 import androidx.core.content.FileProvider
 import com.tillmark.app.data.Settings
+import com.tillmark.core.BookKind
 import com.tillmark.core.Csv
 import com.tillmark.core.Ledger
 import com.tillmark.core.LedgerLine
+import com.tillmark.core.ReportWords
 import com.tillmark.core.TextMessage
 import com.tillmark.core.Xlsx
+import com.tillmark.core.closing
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
@@ -34,7 +37,9 @@ enum class ReportKind(val label: String, val extension: String, val mime: String
 }
 
 /** What to export: the entries on screen, newest first, and the words that describe them. */
-data class Report(val bookName: String, val subtitle: String, val lines: List<LedgerLine>)
+data class Report(val bookName: String, val subtitle: String, val lines: List<LedgerLine>, val kind: BookKind = BookKind.BUSINESS,
+    val balanceMinor: Long = lines.firstOrNull()?.balanceMinor ?: 0,
+)
 
 data class ChatApp(val label: String, val packageName: String)
 
@@ -56,9 +61,9 @@ object Reports {
     fun write(out: OutputStream, kind: ReportKind, report: Report, settings: Settings) {
         val oldestFirst = report.lines.asReversed()
         when (kind) {
-            ReportKind.PDF -> PdfReport(report.bookName, report.subtitle, oldestFirst, settings).write(out)
-            ReportKind.EXCEL -> Xlsx.write(out, oldestFirst)
-            ReportKind.CSV -> out.write(Csv.write(oldestFirst).toByteArray())
+            ReportKind.PDF -> PdfReport(report.bookName, report.subtitle, oldestFirst, settings, report.kind, report.balanceMinor).write(out)
+            ReportKind.EXCEL -> Xlsx.write(out, oldestFirst, report.kind)
+            ReportKind.CSV -> out.write(Csv.write(oldestFirst, report.kind).toByteArray())
             ReportKind.TEXT -> out.write(message(report, settings).toByteArray())
         }
     }
@@ -90,8 +95,12 @@ object Reports {
         if (appPackage != null) send.setPackage(appPackage) else Intent.createChooser(send, "Share report")
     }
 
+    /** A short message with the words ready to send. */
+    fun shareText(text: String, title: String): Intent =
+        Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), title)
+
     private fun message(report: Report, settings: Settings) =
-        TextMessage.write(report.bookName, report.subtitle, report.lines, settings::format)
+        TextMessage.write(report.bookName, report.subtitle, report.lines, report.kind, report.balanceMinor, settings::format)
 }
 
 internal class PdfReport(
@@ -99,7 +108,10 @@ internal class PdfReport(
     private val subtitle: String,
     private val lines: List<LedgerLine>,
     private val settings: Settings,
+    private val kind: BookKind = BookKind.BUSINESS,
+    private val balanceMinor: Long = lines.lastOrNull()?.balanceMinor ?: 0,
 ) {
+    private val words = ReportWords(kind)
     private val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 9f }
     private val bold = TextPaint(body).apply { typeface = Typeface.DEFAULT_BOLD }
     private val heading = TextPaint(bold).apply { textSize = 18f }
@@ -141,7 +153,7 @@ internal class PdfReport(
         left(canvas, title, MARGIN, RIGHT - MARGIN, top + 6, heading)
         left(canvas, subtitle, MARGIN, RIGHT - MARGIN, top + 24, body)
         val y = top + 50
-        listOf("Cash in" to totals.inMinor, "Cash out" to totals.outMinor, "Net" to totals.netMinor)
+        listOf(words.inLabel to totals.inMinor, words.outLabel to totals.outMinor, closing(kind, title, lines, balanceMinor))
             .forEachIndexed { index, (label, amount) ->
                 val x = MARGIN + index * 172f
                 left(canvas, label, x, 160f, y, body)
@@ -153,9 +165,9 @@ internal class PdfReport(
     private fun drawHeadings(canvas: Canvas, y: Float): Float {
         left(canvas, "Date", MARGIN, 64f, y, bold)
         left(canvas, "Details", DETAILS, 160f, y, bold)
-        right(canvas, "Cash in", IN, y, bold)
-        right(canvas, "Cash out", OUT, y, bold)
-        right(canvas, "Balance", RIGHT, y, bold)
+        right(canvas, words.inLabel, IN, y, bold)
+        right(canvas, words.outLabel, OUT, y, bold)
+        right(canvas, words.balanceLabel, RIGHT, y, bold)
         canvas.drawLine(MARGIN, y + 6, RIGHT, y + 6, rule)
         return y + ROW
     }
@@ -167,7 +179,7 @@ internal class PdfReport(
         left(canvas, entry.date.format(day), MARGIN, 66f, y, body)
         left(canvas, details, DETAILS, 172f, y, body)
         right(canvas, settings.format(entry.amountMinor), if (entry.isIn) IN else OUT, y, body)
-        right(canvas, settings.format(line.balanceMinor), RIGHT, y, body)
+        right(canvas, settings.format(words.balance(line.balanceMinor)), RIGHT, y, body)
         canvas.drawLine(MARGIN, y + 6, RIGHT, y + 6, rule)
         return y + ROW
     }

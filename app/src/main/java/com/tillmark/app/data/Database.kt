@@ -15,9 +15,11 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Update
+import androidx.room.Upsert
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.tillmark.core.Attachment
+import com.tillmark.core.BookKind
 import com.tillmark.core.Entry
 import java.time.LocalDate
 import kotlinx.coroutines.flow.Flow
@@ -26,8 +28,7 @@ import kotlinx.coroutines.flow.Flow
 data class BookEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
-    /** True for a book kept for one customer or supplier, where the balance is a debt. */
-    val isPerson: Boolean,
+    val kind: BookKind,
     val createdAt: Long,
     val updatedAt: Long,
 )
@@ -55,6 +56,7 @@ data class EntryEntity(
     val remark: String,
     val category: String,
     val mode: String,
+    val dueEpochDay: Long? = null,
 )
 
 @Entity(
@@ -76,6 +78,26 @@ data class AttachmentEntity(
     val name: String,
 )
 
+/** The most to spend in a month from a personal book, in total or on one category. */
+@Entity(
+    tableName = "limits",
+    primaryKeys = ["bookId", "category"],
+    foreignKeys = [
+        ForeignKey(
+            entity = BookEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["bookId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+data class LimitEntity(
+    val bookId: Long,
+    /** [com.tillmark.core.Spending.WHOLE_MONTH] for the limit on everything together. */
+    val category: String,
+    val amountMinor: Long,
+)
+
 data class EntryWithAttachments(
     @Embedded val entry: EntryEntity,
     @Relation(parentColumn = "id", entityColumn = "entryId") val attachments: List<AttachmentEntity>,
@@ -84,7 +106,7 @@ data class EntryWithAttachments(
 data class BookSummary(
     val id: Long,
     val name: String,
-    val isPerson: Boolean,
+    val kind: BookKind,
     val updatedAt: Long,
     val balanceMinor: Long,
     val entryCount: Int,
@@ -93,18 +115,18 @@ data class BookSummary(
 fun EntryWithAttachments.toEntry() = Entry(
     entry.id, entry.bookId, entry.isIn, entry.amountMinor, LocalDate.ofEpochDay(entry.epochDay), entry.minuteOfDay,
     entry.party, entry.remark, entry.category, entry.mode,
-    attachments.sortedBy { it.id }.map { Attachment(it.file, it.name) },
+    attachments.sortedBy { it.id }.map { Attachment(it.file, it.name) }, entry.dueEpochDay?.let(LocalDate::ofEpochDay),
 )
 
 fun Entry.toEntity() = EntryEntity(
-    id, bookId, isIn, amountMinor, date.toEpochDay(), minuteOfDay, party, remark, category, mode,
+    id, bookId, isIn, amountMinor, date.toEpochDay(), minuteOfDay, party, remark, category, mode, due?.toEpochDay(),
 )
 
 @Dao
 interface LedgerDao {
     @Query(
         """
-        SELECT b.id, b.name, b.isPerson, b.updatedAt,
+        SELECT b.id, b.name, b.kind, b.updatedAt,
             COALESCE(SUM(CASE WHEN e.isIn THEN e.amountMinor ELSE -e.amountMinor END), 0) AS balanceMinor,
             COUNT(e.id) AS entryCount
         FROM books b LEFT JOIN entries e ON e.bookId = b.id
@@ -137,8 +159,26 @@ interface LedgerDao {
     @Query("SELECT party FROM entries WHERE party != '' GROUP BY party ORDER BY COUNT(*) DESC LIMIT 200")
     fun parties(): Flow<List<String>>
 
-    @Query("SELECT category FROM entries WHERE category != '' GROUP BY category ORDER BY COUNT(*) DESC LIMIT 100")
-    fun categories(): Flow<List<String>>
+    /** Categories used in books of one kind, so shop categories stay out of personal spending. */
+    @Query(
+        """
+        SELECT e.category FROM entries e JOIN books b ON b.id = e.bookId
+        WHERE e.category != '' AND b.kind = :kind GROUP BY e.category ORDER BY COUNT(*) DESC LIMIT 100
+        """,
+    )
+    fun categories(kind: BookKind): Flow<List<String>>
+
+    @Query("SELECT * FROM limits WHERE bookId = :bookId")
+    fun limits(bookId: Long): Flow<List<LimitEntity>>
+
+    @Query("SELECT * FROM limits WHERE bookId = :bookId ORDER BY category")
+    suspend fun limitsNow(bookId: Long): List<LimitEntity>
+
+    @Upsert
+    suspend fun setLimit(limit: LimitEntity)
+
+    @Query("DELETE FROM limits WHERE bookId = :bookId AND category = :category")
+    suspend fun removeLimit(bookId: Long, category: String)
 
     @Query("SELECT mode FROM entries WHERE mode != '' GROUP BY mode ORDER BY COUNT(*) DESC LIMIT 50")
     fun modes(): Flow<List<String>>
@@ -149,8 +189,8 @@ interface LedgerDao {
     @Insert
     suspend fun insertBook(book: BookEntity): Long
 
-    @Query("UPDATE books SET name = :name, isPerson = :isPerson, updatedAt = :now WHERE id = :id")
-    suspend fun editBook(id: Long, name: String, isPerson: Boolean, now: Long)
+    @Query("UPDATE books SET name = :name, kind = :kind, updatedAt = :now WHERE id = :id")
+    suspend fun editBook(id: Long, name: String, kind: BookKind, now: Long)
 
     @Query("UPDATE books SET updatedAt = :now WHERE id = :id")
     suspend fun touchBook(id: Long, now: Long)
@@ -209,12 +249,35 @@ private val receiptsToAttachments = object : Migration(1, 2) {
     }
 }
 
-@Database(entities = [BookEntity::class, EntryEntity::class, AttachmentEntity::class], version = 2)
+/** Version 2 only told people apart from other books, and had no due dates or limits. */
+private val kindsAndLimits = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE books_new (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, " +
+                "`kind` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)",
+        )
+        db.execSQL(
+            "INSERT INTO books_new (id, name, kind, createdAt, updatedAt) " +
+                "SELECT id, name, CASE WHEN isPerson THEN 'PERSON' ELSE 'BUSINESS' END, createdAt, updatedAt FROM books",
+        )
+        db.execSQL("DROP TABLE books")
+        db.execSQL("ALTER TABLE books_new RENAME TO books")
+        db.execSQL("ALTER TABLE entries ADD COLUMN `dueEpochDay` INTEGER")
+        db.execSQL(
+            "CREATE TABLE `limits` (`bookId` INTEGER NOT NULL, `category` TEXT NOT NULL, `amountMinor` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`bookId`, `category`), " +
+                "FOREIGN KEY(`bookId`) REFERENCES `books`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)",
+        )
+    }
+}
+
+@Database(entities = [BookEntity::class, EntryEntity::class, AttachmentEntity::class, LimitEntity::class], version = 3)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): LedgerDao
 
     companion object {
         fun open(context: Context): AppDatabase =
-            Room.databaseBuilder(context, AppDatabase::class.java, "tillmark.db").addMigrations(receiptsToAttachments).build()
+            Room.databaseBuilder(context, AppDatabase::class.java, "tillmark.db")
+                .addMigrations(receiptsToAttachments, kindsAndLimits).build()
     }
 }

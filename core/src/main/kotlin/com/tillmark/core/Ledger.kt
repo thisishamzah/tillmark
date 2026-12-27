@@ -24,6 +24,8 @@ data class Entry(
     val category: String = "",
     val mode: String = "",
     val attachments: List<Attachment> = emptyList(),
+    /** When a debt is meant to be paid. Only used in a person's book. */
+    val due: LocalDate? = null,
 ) {
     val signedMinor: Long get() = if (isIn) amountMinor else -amountMinor
 }
@@ -92,7 +94,7 @@ data class LedgerDay(val date: LocalDate, val totals: Totals, val lines: List<Le
 data class Slice(val name: String, val totals: Totals)
 
 object Ledger {
-    private val oldestFirst = compareBy<Entry>({ it.date }, { it.minuteOfDay }, { it.id })
+    internal val oldestFirst = compareBy<Entry>({ it.date }, { it.minuteOfDay }, { it.id })
 
     fun totals(entries: List<Entry>): Totals = Totals(
         inMinor = entries.filter { it.isIn }.sumOf { it.amountMinor },

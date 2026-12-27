@@ -140,7 +140,7 @@ class OnlineReadingTest : Screenshots("light") {
             listOf(TextRun("TOTAL 42.50", 0, 0, 200, 20))
         }
         runBlocking {
-            val book = app.repository.addBook("Corner shop", isPerson = false)
+            val book = app.repository.addBook("Corner shop")
             val photos = (1..2).map { Attachment(app.files.newName("jpg"), "Photo $it") }
             photos.forEach { photo ->
                 val picture = Bitmap.createBitmap(300, 400, Bitmap.Config.ARGB_8888)

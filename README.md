@@ -1,6 +1,8 @@
 # Tillmark
 
-A native Android cash book: record cash in and cash out, keep one book per shop, job or customer, and always see the balance.
+A native Android cash book: record cash in and cash out, keep one book per shop or job, and always see the balance. A ledger tracks what each person owes, entry by entry, and a separate book tracks your own spending against monthly limits.
+
+Paid and unpaid are worked out from the entries, never stored: each payment clears the oldest unpaid entries first (`core/.../Debts.kt`).
 
 Kotlin, Jetpack Compose and Room. No account and no server.
 

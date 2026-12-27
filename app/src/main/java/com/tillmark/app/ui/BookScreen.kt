@@ -28,6 +28,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -44,21 +45,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tillmark.app.AppViewModel
 import com.tillmark.app.R
-import com.tillmark.app.data.BookEntity
 import com.tillmark.app.data.Settings
 import com.tillmark.app.export.Report
+import com.tillmark.app.export.Reports
+import com.tillmark.core.BookKind
+import com.tillmark.core.Debt
+import com.tillmark.core.Debts
 import com.tillmark.core.Entry
 import com.tillmark.core.EntryFilter
 import com.tillmark.core.Ledger
 import com.tillmark.core.LedgerDay
 import com.tillmark.core.LedgerLine
 import com.tillmark.core.Period
+import com.tillmark.core.ReportWords
 import com.tillmark.core.Slice
 import com.tillmark.core.Totals
 import java.time.Instant
@@ -66,10 +72,24 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlin.math.abs
 
+private enum class BookView { ENTRIES, UNPAID, SUMMARY }
+
+private val BookKind.noun get() = if (this == BookKind.PERSON) "person" else "book"
+
+/** True is money in. A person's book and your own spending mostly record money going out, so that comes first. */
+private val BookKind.directions get() = if (this == BookKind.BUSINESS) listOf(true, false) else listOf(false, true)
+
+private fun firstStep(kind: BookKind) = when (kind) {
+    BookKind.BUSINESS -> "Tap Cash in when money arrives and Cash out when it leaves."
+    BookKind.PERSON -> "Tap You gave for goods or money they have to pay back, and You got when they pay."
+    BookKind.PERSONAL -> "Tap Spent each time you pay for something of your own."
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookScreen(
     model: AppViewModel, bookId: Long, onBack: () -> Unit, onAdd: (Boolean) -> Unit, onEdit: (Entry) -> Unit,
+    onSettle: (Long) -> Unit,
 ) {
     val bookFlow = remember(bookId) { model.book(bookId) }
     val entryFlow = remember(bookId) { model.entries(bookId) }
@@ -79,14 +99,21 @@ fun BookScreen(
 
     var filter by remember { mutableStateOf(EntryFilter()) }
     var searching by rememberSaveable { mutableStateOf(false) }
-    var showSummary by rememberSaveable { mutableStateOf(false) }
+    var view by rememberSaveable { mutableStateOf(BookView.ENTRIES) }
     var editing by rememberSaveable { mutableStateOf(false) }
     var exporting by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf(false) }
 
     val today = LocalDate.now()
     val all = entries.orEmpty()
-    val lines = remember(entries, filter, today) { Ledger.lines(all, filter, today) }
+    val kind = book?.kind ?: BookKind.BUSINESS
+    val debt = remember(entries, kind, today) { if (kind == BookKind.PERSON) Debts.of(all, today) else null }
+    val matching = remember(entries, filter, today) { Ledger.lines(all, filter, today) }
+    val lines = if (view == BookView.UNPAID && debt != null) {
+        matching.filter { (debt.unpaid[it.entry.id] ?: 0) > 0 }
+    } else {
+        matching
+    }
     val days = remember(lines) { Ledger.days(lines) }
     val totals = remember(lines) { Ledger.totals(lines.map { it.entry }) }
 
@@ -101,7 +128,8 @@ fun BookScreen(
                         if (!searching) filter = filter.copy(query = "")
                     }
                     BookMenu(
-                        canExport = lines.isNotEmpty(),
+                        kind,
+                        canExport = matching.isNotEmpty(),
                         onExport = { exporting = true },
                         onEdit = { editing = true },
                         onDelete = { deleting = true },
@@ -110,10 +138,13 @@ fun BookScreen(
                 colors = bandBarColors(),
             )
         },
-        bottomBar = { MoneyButtons(onAdd) },
+        bottomBar = { if (book != null) MoneyButtons(kind, onAdd) },
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-            item { BalanceBand(totals, book, filter.isActive, settings) }
+            item { BalanceBand(totals, kind, debt.takeUnless { filter.isActive }, filter.isActive, settings) }
+            if (debt != null && debt.balanceMinor != 0L) {
+                item { DebtActions(book?.name.orEmpty(), debt, settings, onSettle) }
+            }
             if (searching) {
                 item {
                     OutlinedTextField(
@@ -124,12 +155,15 @@ fun BookScreen(
                 }
             }
             if (all.isNotEmpty()) {
-                item { Filters(all, filter) { filter = it } }
+                item { Filters(all, kind, filter) { filter = it } }
                 item {
                     Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(!showSummary, { showSummary = false }, { Text("Entries") })
+                        FilterChip(view == BookView.ENTRIES, { view = BookView.ENTRIES }, { Text("Entries") })
+                        if (debt != null) {
+                            FilterChip(view == BookView.UNPAID, { view = BookView.UNPAID }, { Text("Unpaid") })
+                        }
                         FilterChip(
-                            showSummary, { showSummary = true }, { Text("Summary") },
+                            view == BookView.SUMMARY, { view = BookView.SUMMARY }, { Text("Summary") },
                             leadingIcon = { Icon(painterResource(R.drawable.ic_chart), null, Modifier.size(18.dp)) },
                         )
                     }
@@ -138,16 +172,21 @@ fun BookScreen(
             when {
                 entries == null -> Unit
                 all.isEmpty() -> item {
-                    EmptyNote("Nothing recorded yet", "Tap Cash in when money arrives and Cash out when it leaves.")
+                    EmptyNote("Nothing recorded yet", firstStep(kind))
+                }
+                lines.isEmpty() && matching.isNotEmpty() -> item {
+                    EmptyNote("Nothing unpaid", "Everything here has been paid off.")
                 }
                 lines.isEmpty() -> item {
                     EmptyNote("No entries match", "Change or clear the filters to see more.")
                     TextButton({ filter = EntryFilter() }, Modifier.fillMaxWidth()) { Text("Clear filters") }
                 }
-                showSummary -> item { Summary(lines.map { it.entry }, settings) }
+                view == BookView.SUMMARY -> item { Summary(lines.map { it.entry }, settings) }
                 else -> days.forEach { day ->
-                    item(key = "day-${day.date}") { DayHeading(day, today, settings) }
-                    items(day.lines, key = { it.entry.id }) { line -> EntryRow(line, settings) { onEdit(line.entry) } }
+                    item(key = "day-${day.date}") { DayHeading(day, today, settings, showsNet = debt == null) }
+                    items(day.lines, key = { it.entry.id }) { line ->
+                        EntryRow(line, kind, settings, debt, today) { onEdit(line.entry) }
+                    }
                 }
             }
         }
@@ -155,19 +194,22 @@ fun BookScreen(
 
     val current = book
     if (editing && current != null) {
-        BookDialog("Edit book", current.name, current.isPerson, "Save", { editing = false }) { name, isPerson ->
+        BookDialog("Edit ${kind.noun}", current.name, current.kind, "Save", canChangeKind = true, onDismiss = { editing = false }) { name, newKind ->
             editing = false
-            model.editBook(bookId, name, isPerson)
+            model.editBook(bookId, name, newKind)
         }
     }
     if (exporting && current != null) {
-        ExportDialog(model, Report(current.name, describe(filter), lines)) { exporting = false }
+        // The debt at the end of the chosen dates, whatever else is filtered out.
+        val upToDate = Ledger.lines(all, EntryFilter(period = filter.period, customRange = filter.customRange), today)
+        val report = Report(current.name, describe(filter, kind), matching, kind, upToDate.firstOrNull()?.balanceMinor ?: 0)
+        ExportDialog(model, report) { exporting = false }
     }
     if (deleting && current != null) {
         ConfirmDialog(
             "Delete ${current.name}?",
             "Its ${all.size} entries and attached files are deleted for good. Save a backup first if you may need them.",
-            "Delete book",
+            "Delete ${kind.noun}",
             onConfirm = {
                 onBack()
                 model.deleteBook(bookId)
@@ -178,7 +220,7 @@ fun BookScreen(
 }
 
 @Composable
-private fun BookMenu(canExport: Boolean, onExport: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun BookMenu(kind: BookKind, canExport: Boolean, onExport: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         BarIcon(R.drawable.ic_more, "More") { open = true }
@@ -186,52 +228,53 @@ private fun BookMenu(canExport: Boolean, onExport: () -> Unit, onEdit: () -> Uni
             @Composable
             fun option(text: String, enabled: Boolean = true, onClick: () -> Unit) =
                 DropdownMenuItem({ Text(text) }, { open = false; onClick() }, enabled = enabled)
-            option("Export or share", canExport) { onExport() }
-            option("Edit book") { onEdit() }
-            option("Delete book") { onDelete() }
+            option(if (kind == BookKind.PERSON) "Share statement" else "Export or share", canExport) { onExport() }
+            option("Edit ${kind.noun}") { onEdit() }
+            option("Delete ${kind.noun}") { onDelete() }
         }
     }
 }
 
 @Composable
-private fun BalanceBand(totals: Totals, book: BookEntity?, isFiltered: Boolean, settings: Settings) {
+private fun BalanceBand(totals: Totals, kind: BookKind, debt: Debt?, isFiltered: Boolean, settings: Settings) {
     val colors = LocalMoneyColors.current
-    val isDebt = book?.isPerson == true && !isFiltered
     Column(Modifier.fillMaxWidth().background(colors.band).padding(start = 16.dp, end = 16.dp, bottom = 20.dp)) {
         Text(
             when {
-                isDebt -> debtLabel(totals.netMinor)
+                debt != null -> debtLabel(debt.balanceMinor)
                 isFiltered -> "Net of the entries shown"
+                kind == BookKind.PERSONAL -> "Money in less what you spent"
                 else -> "Balance"
             },
             color = colors.onBand.copy(alpha = 0.8f),
         )
         Text(
-            settings.format(if (isDebt) abs(totals.netMinor) else totals.netMinor),
+            settings.format(if (debt != null) abs(debt.balanceMinor) else totals.netMinor),
             color = colors.onBand, style = MaterialTheme.typography.displaySmall.figures,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-            BandFigure("Cash in", settings.format(totals.inMinor))
-            BandFigure("Cash out", settings.format(totals.outMinor))
+            kind.directions.forEach { isIn ->
+                BandFigure(if (isIn) kind.inLabel else kind.outLabel, settings.format(if (isIn) totals.inMinor else totals.outMinor))
+            }
         }
     }
 }
 
 @Composable
-private fun MoneyButtons(onAdd: (Boolean) -> Unit) {
+private fun MoneyButtons(kind: BookKind, onAdd: (Boolean) -> Unit) {
     val colors = LocalMoneyColors.current
     Surface(shadowElevation = 8.dp) {
         Row(
             Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            listOf(
-                Triple("Cash in", R.drawable.ic_plus, colors.inButton),
-                Triple("Cash out", R.drawable.ic_minus, colors.outButton),
-            ).forEachIndexed { index, (label, icon, color) ->
+            kind.directions.forEach { isIn ->
+                val label = if (isIn) kind.inLabel else kind.outLabel
+                val icon = if (isIn) R.drawable.ic_plus else R.drawable.ic_minus
+                val color = if (isIn) colors.inButton else colors.outButton
                 Button(
-                    { onAdd(index == 0) }, Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(12.dp),
+                    { onAdd(isIn) }, Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(color, Color.White),
                 ) {
                     Icon(painterResource(icon), null, Modifier.size(20.dp))
@@ -243,7 +286,7 @@ private fun MoneyButtons(onAdd: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun Filters(entries: List<Entry>, filter: EntryFilter, onChange: (EntryFilter) -> Unit) {
+private fun Filters(entries: List<Entry>, kind: BookKind, filter: EntryFilter, onChange: (EntryFilter) -> Unit) {
     var pickingDates by rememberSaveable { mutableStateOf(false) }
     fun names(key: (Entry) -> String) = entries.map(key).filter { it.isNotBlank() }.distinct().sorted()
 
@@ -260,9 +303,9 @@ private fun Filters(entries: List<Entry>, filter: EntryFilter, onChange: (EntryF
             } + ("Choose dates" to { pickingDates = true }),
         )
         Picker(
-            label = when (filter.isIn) { null -> "In and out"; true -> "Cash in"; false -> "Cash out" },
+            label = when (filter.isIn) { null -> "In and out"; true -> kind.inLabel; false -> kind.outLabel },
             isOn = filter.isIn != null,
-            options = listOf("In and out" to null, "Cash in" to true, "Cash out" to false)
+            options = listOf("In and out" to null, kind.inLabel to true, kind.outLabel to false)
                 .map { (text, value) -> text to { onChange(filter.copy(isIn = value)) } },
         )
         NamePicker("Any party", names { it.party }, filter.party) { onChange(filter.copy(party = it)) }
@@ -320,21 +363,21 @@ fun Long.toUtcDate(): LocalDate = Instant.ofEpochMilli(this).atZone(ZoneOffset.U
 
 fun LocalDate.toUtcMillis(): Long = atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 
-private fun describe(filter: EntryFilter): String = listOfNotNull(
+private fun describe(filter: EntryFilter, kind: BookKind): String = listOfNotNull(
     filter.customRange?.let { "${it.start} to ${it.endInclusive}" } ?: filter.period.label,
-    filter.isIn?.let { if (it) "Cash in" else "Cash out" },
+    filter.isIn?.let { isIn -> ReportWords(kind).let { if (isIn) it.inLabel else it.outLabel } },
     filter.party, filter.category, filter.mode,
     filter.query.trim().takeIf { it.isNotEmpty() }?.let { "Matching \"$it\"" },
 ).joinToString(", ")
 
 @Composable
-private fun DayHeading(day: LedgerDay, today: LocalDate, settings: Settings) {
+private fun DayHeading(day: LedgerDay, today: LocalDate, settings: Settings, showsNet: Boolean) {
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(day.date.readable(today), style = MaterialTheme.typography.titleMedium)
-        Text(
+        if (showsNet) Text(
             settings.format(day.totals.netMinor), style = MaterialTheme.typography.bodyMedium.figures,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -342,11 +385,13 @@ private fun DayHeading(day: LedgerDay, today: LocalDate, settings: Settings) {
 }
 
 @Composable
-private fun EntryRow(line: LedgerLine, settings: Settings, onClick: () -> Unit) {
+fun EntryRow(line: LedgerLine, kind: BookKind, settings: Settings, debt: Debt?, today: LocalDate, onClick: () -> Unit) {
     val entry = line.entry
     val colors = LocalMoneyColors.current
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    val title = entry.party.ifBlank { entry.remark }.ifBlank { entry.category }.ifBlank { if (entry.isIn) "Cash in" else "Cash out" }
+    // In a person's book every entry is about that person, so what it was for says more.
+    val names = if (debt != null) listOf(entry.remark, entry.category) else listOf(entry.party, entry.remark, entry.category)
+    val title = names.firstOrNull { it.isNotBlank() } ?: if (entry.isIn) kind.inLabel else kind.outLabel
     val details = listOf(readableTime(entry.minuteOfDay), entry.remark, entry.category, entry.mode)
         .filter { it.isNotBlank() && it != title }.joinToString(" · ")
     Row(
@@ -364,17 +409,66 @@ private fun EntryRow(line: LedgerLine, settings: Settings, onClick: () -> Unit) 
                     Icon(painterResource(R.drawable.ic_receipt), "Has attachments", Modifier.padding(start = 6.dp).size(16.dp), quiet)
                 }
             }
+            debt?.unpaid?.get(entry.id)?.let { left -> PaidStatus(entry, left, settings, today) }
         }
         Column(horizontalAlignment = Alignment.End) {
             Text(
-                (if (entry.isIn) "+" else "-") + settings.format(entry.amountMinor),
+                if (debt != null) settings.format(entry.amountMinor) else (if (entry.isIn) "+" else "-") + settings.format(entry.amountMinor),
                 color = if (entry.isIn) colors.cashIn else colors.cashOut,
                 style = MaterialTheme.typography.titleMedium.figures,
             )
-            Text(settings.format(line.balanceMinor), color = quiet, style = MaterialTheme.typography.bodySmall.figures)
+            // Personal books track spending, not a balance, so a running total would only look like a debt.
+            if (kind != BookKind.PERSONAL) Text(
+                if (debt == null) settings.format(line.balanceMinor) else debtLabel(line.balanceMinor) +
+                    if (line.balanceMinor == 0L) "" else " " + settings.format(abs(line.balanceMinor)),
+                color = quiet, style = MaterialTheme.typography.bodySmall.figures,
+            )
         }
     }
     HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+/** Whether one debt was paid, in words as well as color. */
+@Composable
+private fun PaidStatus(entry: Entry, leftMinor: Long, settings: Settings, today: LocalDate) {
+    val due = entry.due
+    val isLate = leftMinor > 0 && due != null && due < today
+    val status = when (leftMinor) {
+        0L -> "Paid"
+        entry.amountMinor -> "Unpaid"
+        else -> "${settings.format(leftMinor)} unpaid"
+    }
+    val timing = if (leftMinor == 0L || due == null) "" else ", ${dueLabel(due, today)}"
+    Text(
+        status + timing, style = MaterialTheme.typography.labelLarge,
+        color = when {
+            leftMinor == 0L -> LocalMoneyColors.current.cashIn
+            isLate -> MaterialTheme.colorScheme.error
+            else -> MaterialTheme.colorScheme.onSurface
+        },
+    )
+}
+
+@Composable
+private fun DebtActions(name: String, debt: Debt, settings: Settings, onSettle: (Long) -> Unit) {
+    val context = LocalContext.current
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (debt.overdueSince != null) {
+            Text(
+                "${settings.format(debt.overdueMinor)} overdue since ${debt.overdueSince!!.readable()}",
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleMedium.figures,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton({ onSettle(debt.balanceMinor) }) { Text("Settle up") }
+            if (debt.owedToYouMinor > 0) {
+                OutlinedButton({
+                    val text = Debts.reminder(name, debt, settings::format) { it.readable() }
+                    context.startActivity(Reports.shareText(text, "Send reminder"))
+                }) { Text("Send reminder") }
+            }
+        }
+    }
 }
 
 @Composable

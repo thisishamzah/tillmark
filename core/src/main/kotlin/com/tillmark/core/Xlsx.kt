@@ -13,10 +13,11 @@ object Xlsx {
     private const val STYLE_AMOUNT = 3
 
     /** Lines are written in the order given. */
-    fun write(out: OutputStream, lines: List<LedgerLine>) {
+    fun write(out: OutputStream, lines: List<LedgerLine>, kind: BookKind = BookKind.BUSINESS) {
+        val words = ReportWords(kind)
         val rows = StringBuilder()
         val headings = listOf(
-            "Date", "Time", "Party", "Remark", "Category", "Payment mode", "Cash in", "Cash out", "Balance",
+            "Date", "Time", "Party", "Remark", "Category", "Payment mode", words.inLabel, words.outLabel, words.balanceLabel,
         )
         rows.append(row(1, headings.mapIndexed { i, text -> text(i, 1, text, STYLE_BOLD) }))
         lines.forEachIndexed { index, line ->
@@ -34,7 +35,7 @@ object Xlsx {
                         text(5, r, e.mode),
                         if (e.isIn) amount(6, r, e.amountMinor) else "",
                         if (e.isIn) "" else amount(7, r, e.amountMinor),
-                        amount(8, r, line.balanceMinor),
+                        amount(8, r, words.balance(line.balanceMinor)),
                     ),
                 ),
             )

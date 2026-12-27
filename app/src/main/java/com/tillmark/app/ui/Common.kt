@@ -73,4 +73,11 @@ fun LocalDate.readable(today: LocalDate = LocalDate.now()): String = when (this)
     else -> format(shortDate)
 }
 
+fun dueLabel(due: LocalDate, today: LocalDate): String = when {
+    due == today -> "due today"
+    due == today.plusDays(1) -> "due tomorrow"
+    due < today -> "overdue since ${due.format(shortDate)}"
+    else -> "due ${due.format(shortDate)}"
+}
+
 fun readableTime(minuteOfDay: Int): String = LocalTime.of(minuteOfDay / 60, minuteOfDay % 60).format(shortTime)

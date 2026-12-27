@@ -20,6 +20,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.tillmark.app.AppViewModel
+import kotlin.math.abs
 
 @Composable
 fun TillmarkNavigation(model: AppViewModel) {
@@ -38,9 +39,11 @@ fun TillmarkNavigation(model: AppViewModel) {
     Box(Modifier.fillMaxSize()) {
         NavHost(nav, startDestination = "books") {
             composable("books") {
-                BooksScreen(
+                HomeScreen(
                     model,
                     onOpen = { nav.navigate("book/$it") },
+                    onSpend = { nav.navigate("entry/$it/0/false") },
+                    onEdit = { nav.navigate("entry/${it.bookId}/${it.id}/${it.isIn}") },
                     onOverview = { nav.navigate("overview") },
                     onSettings = { nav.navigate("settings") },
                 )
@@ -52,14 +55,16 @@ fun TillmarkNavigation(model: AppViewModel) {
                     onBack = { nav.popBackStack("books", inclusive = false) },
                     onAdd = { isIn -> nav.navigate("entry/$bookId/0/$isIn") },
                     onEdit = { nav.navigate("entry/$bookId/${it.id}/${it.isIn}") },
+                    onSettle = { balance -> nav.navigate("entry/$bookId/0/${balance < 0}?amount=${abs(balance)}") },
                 )
             }
             composable(
-                "entry/{id}/{entryId}/{isIn}",
+                "entry/{id}/{entryId}/{isIn}?amount={amount}",
                 listOf(
                     id,
                     navArgument("entryId") { type = NavType.LongType },
                     navArgument("isIn") { type = NavType.BoolType },
+                    navArgument("amount") { type = NavType.LongType; defaultValue = 0L },
                 ),
             ) { entry ->
                 val arguments = entry.arguments!!
@@ -68,7 +73,11 @@ fun TillmarkNavigation(model: AppViewModel) {
                     bookId = arguments.getLong("id"),
                     entryId = arguments.getLong("entryId"),
                     startsAsIn = arguments.getBoolean("isIn"),
-                    onDone = { nav.popBackStack("book/{id}", inclusive = false) },
+                    startAmountMinor = arguments.getLong("amount"),
+                    onDone = {
+                        // From the My spending tab there is no book screen to go back to.
+                        if (!nav.popBackStack("book/{id}", inclusive = false)) nav.popBackStack("books", inclusive = false)
+                    },
                 )
             }
             composable("overview") {
@@ -85,6 +94,6 @@ fun TillmarkNavigation(model: AppViewModel) {
                 CurrencyScreen(model, onBack = { nav.popBackStack("settings", inclusive = false) })
             }
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 76.dp))
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp))
     }
 }

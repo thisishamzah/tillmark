@@ -3,6 +3,7 @@ package com.tillmark.app.data
 import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
+import com.tillmark.core.BookKind
 import java.io.File
 import java.io.IOException
 import java.util.zip.ZipEntry
@@ -33,9 +34,10 @@ class Backup(
             books.put(
                 JSONObject()
                     .put("name", book.name)
-                    .put("isPerson", book.isPerson)
+                    .put("kind", book.kind.name)
                     .put("createdAt", book.createdAt)
                     .put("updatedAt", book.updatedAt)
+                    .put("limits", JSONObject(dao.limitsNow(book.id).associate { it.category to it.amountMinor }))
                     .put("entries", entries),
             )
         }
@@ -90,11 +92,14 @@ class Backup(
         val bookId = dao.insertBook(
             BookEntity(
                 name = json.getString("name"),
-                isPerson = json.getBoolean("isPerson"),
+                kind = readKind(json),
                 createdAt = json.getLong("createdAt"),
                 updatedAt = json.getLong("updatedAt"),
             ),
         )
+        json.optJSONObject("limits")?.let { limits ->
+            for (category in limits.keys()) dao.setLimit(LimitEntity(bookId, category, limits.getLong(category).also { require(it > 0) }))
+        }
         val entries = json.getJSONArray("entries")
         for (i in 0 until entries.length()) {
             val item = entries.getJSONObject(i)
@@ -109,10 +114,18 @@ class Backup(
                     remark = item.optString("remark"),
                     category = item.optString("category"),
                     mode = item.optString("mode"),
+                    dueEpochDay = if (item.isNull("dueEpochDay")) null else item.getLong("dueEpochDay"),
                 ),
             )
             dao.insertAttachments(readAttachments(item, photoNames).map { it.copy(entryId = entryId) })
         }
+    }
+
+    /** Before version 3, a backup only said whether a book was for a person. */
+    private fun readKind(json: JSONObject): BookKind = when {
+        json.has("kind") -> BookKind.valueOf(json.getString("kind"))
+        json.getBoolean("isPerson") -> BookKind.PERSON
+        else -> BookKind.BUSINESS
     }
 
     /** Backups from version 1 have a single "receipt" photo instead of a list. */
@@ -138,9 +151,10 @@ class Backup(
         .put("remark", remark)
         .put("category", category)
         .put("mode", mode)
+        .put("dueEpochDay", dueEpochDay)
 
     private companion object {
-        const val VERSION = 2
+        const val VERSION = 3
         const val DATA_FILE = "tillmark.json"
         const val PHOTO_FOLDER = "receipts/"
     }

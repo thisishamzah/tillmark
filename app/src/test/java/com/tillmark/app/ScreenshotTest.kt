@@ -19,6 +19,7 @@ import androidx.compose.ui.test.performScrollTo
 import com.tillmark.app.data.Settings
 import com.tillmark.app.data.TextReader
 import com.tillmark.core.Attachment
+import com.tillmark.core.BookKind
 import com.tillmark.core.Entry
 import com.tillmark.core.Grouping
 import com.tillmark.core.TextRun
@@ -54,7 +55,7 @@ class ReceiptReadingTest : Screenshots("light") {
             listOf("GREEN LANE MARKET", "Date 2026-11-14", "TOTAL $total").mapIndexed { i, text -> TextRun(text, 0, i * 40, 200, i * 40 + 20) }
         }
         val entry = runBlocking {
-            val book = app.repository.addBook("Corner shop", isPerson = false)
+            val book = app.repository.addBook("Corner shop")
             val photos = (1..2).map { number ->
                 Attachment(app.files.newName("jpg"), "Photo $number").also { photo ->
                     val picture = Bitmap.createBitmap(300, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(236, 226, 205)) }
@@ -96,7 +97,7 @@ abstract class OverviewPicture(folder: String) : Screenshots(folder) {
         val app = screen.activity.application as TillmarkApp
         app.settings.update(Settings("$", Grouping.THOUSANDS))
         runBlocking {
-            val books = listOf("Corner shop", "Delivery van").map { app.repository.addBook(it, isPerson = false) }
+            val books = listOf("Corner shop", "Delivery van").map { app.repository.addBook(it) }
             val today = LocalDate.now()
             for (back in 0L..5L) {
                 val day = today.minusMonths(back).withDayOfMonth(1)
@@ -116,6 +117,75 @@ abstract class OverviewPicture(folder: String) : Screenshots(folder) {
     }
 }
 
+@Config(sdk = [35], qualifiers = "w400dp-h1000dp-xhdpi")
+class LightLedgerTest : LedgerPictures("light")
+
+@Config(sdk = [35], qualifiers = "w400dp-h1000dp-night-xhdpi")
+class DarkLedgerTest : LedgerPictures("dark")
+
+abstract class LedgerPictures(folder: String) : Screenshots(folder) {
+    @Test
+    fun ledger() {
+        val app = screen.activity.application as TillmarkApp
+        app.settings.update(Settings("$", Grouping.THOUSANDS))
+        val today = LocalDate.now()
+        fun entry(book: Long, isIn: Boolean, minor: Long, daysAgo: Long, note: String, due: LocalDate? = null) =
+            Entry(0, book, isIn, minor, today.minusDays(daysAgo), 600, remark = note, due = due)
+        runBlocking {
+            val (maya, farm, tom, lena) = listOf("Maya Catering", "Fresh Farms", "Tom Baker", "Lena Ortiz")
+                .map { app.repository.addBook(it, BookKind.PERSON) }
+            listOf(
+                entry(maya, false, 45_000, 40, "Bulk order", today.minusDays(10)), entry(maya, false, 18_000, 12, "Cakes", today.minusDays(3)),
+                entry(maya, true, 50_000, 5, "Bank transfer"), entry(maya, false, 9_500, 1, "Bread", today.plusDays(20)),
+                entry(farm, true, 32_000, 6, "Vegetables on account", today.plusDays(8)),
+                entry(tom, false, 6_000, 9, "Loan"), entry(tom, true, 6_000, 2, "Paid back"),
+                entry(lena, false, 12_500, 3, "Birthday order"),
+            ).forEach { app.repository.save(it) }
+        }
+        screen.onNodeWithText("Ledger").performClick()
+        waitFor("Lena Ortiz")
+        waitFor("Overdue 1")
+        capture("ledger")
+        screen.onNodeWithText("Maya Catering").performClick()
+        waitFor("Settle up")
+        waitFor("Paid")
+        capture("person")
+    }
+}
+
+@Config(sdk = [35], qualifiers = "w400dp-h1500dp-xhdpi")
+class LightSpendingTest : SpendingPicture("light")
+
+@Config(sdk = [35], qualifiers = "w400dp-h1500dp-night-xhdpi")
+class DarkSpendingTest : SpendingPicture("dark")
+
+abstract class SpendingPicture(folder: String) : Screenshots(folder) {
+    @Test
+    fun spending() {
+        val app = screen.activity.application as TillmarkApp
+        app.settings.update(Settings("$", Grouping.THOUSANDS))
+        val today = LocalDate.now()
+        runBlocking {
+            val book = app.repository.addBook("My spending", BookKind.PERSONAL)
+            for (back in 0L..4L) {
+                val day = today.minusMonths(back).withDayOfMonth(1)
+                listOf(
+                    Entry(0, book, false, 90_000, day, 540, "", "Flat", "Rent"),
+                    Entry(0, book, false, 31_240 + back * 4_000, day, 600, "Green Lane Market", "", "Groceries", "Card"),
+                    Entry(0, book, false, 16_800 - back * 2_000, day, 1200, "", "Dinner with friends", "Eating out", "Card"),
+                    Entry(0, book, false, 4_200, day, 500, "", "Bus pass", "Transport"),
+                ).forEach { app.repository.save(it) }
+            }
+            app.repository.setLimit(book, "", 180_000)
+            app.repository.setLimit(book, "Groceries", 40_000)
+            app.repository.setLimit(book, "Eating out", 15_000)
+        }
+        screen.onNodeWithText("My spending").performClick()
+        waitFor("$18.00 over the limit of $150.00")
+        capture("spending")
+    }
+}
+
 @Config(sdk = [35], qualifiers = "w400dp-h860dp-xhdpi")
 class ExportDialogTest : Screenshots("light") {
     /** Pretends WhatsApp is installed. The dialog is its own window, so it is pictured by itself. */
@@ -128,7 +198,7 @@ class ExportDialogTest : Screenshots("light") {
             addIntentFilterForActivity(launcher, IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) })
         }
         runBlocking {
-            val shop = app.repository.addBook("Corner shop", isPerson = false)
+            val shop = app.repository.addBook("Corner shop")
             app.repository.save(Entry(0, shop, true, 84_250, LocalDate.now(), 1090, "", "Till at closing"))
         }
         waitFor("Corner shop")
@@ -153,8 +223,8 @@ abstract class WalkThrough(folder: String) : Screenshots(folder) {
         val app = screen.activity.application as TillmarkApp
         app.settings.update(Settings("$", Grouping.THOUSANDS))
         runBlocking {
-            val shop = app.repository.addBook("Corner shop", isPerson = false)
-            val person = app.repository.addBook("Maya Catering", isPerson = true)
+            val shop = app.repository.addBook("Corner shop")
+            val person = app.repository.addBook("Maya Catering", BookKind.PERSON)
             val today = LocalDate.now()
             listOf(
                 Entry(0, shop, true, 84_250, today, 1090, "", "Till at closing", "Sales", "Cash"),
@@ -188,7 +258,7 @@ abstract class WalkThrough(folder: String) : Screenshots(folder) {
         screen.onNodeWithText("Discard").performClick()
         waitFor("Balance")
         screen.onNodeWithContentDescription("Back").performClick()
-        waitFor("Maya Catering")
+        waitFor("Across your business books")
         screen.onNodeWithContentDescription("Settings").performClick()
         waitFor("Save a backup")
         capture("settings")

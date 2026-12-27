@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tillmark.app.AppViewModel
 import com.tillmark.app.R
 import com.tillmark.app.data.Settings
+import com.tillmark.core.BookKind
 import com.tillmark.core.MonthTotals
 import com.tillmark.core.Overview
 import com.tillmark.core.Period
@@ -77,14 +78,14 @@ fun OverviewScreen(model: AppViewModel, onBack: () -> Unit) {
         val overview = remember(allBooks, all, period, scope, today) {
             val names = allBooks.associate { it.id to it.name }
             val included = when (scope) {
-                BUSINESS_BOOKS -> allBooks.filterNot { it.isPerson }.map { it.id }.toSet()
+                BUSINESS_BOOKS -> allBooks.filter { it.kind == BookKind.BUSINESS }.map { it.id }.toSet()
                 ALL_BOOKS -> names.keys
                 else -> setOf(scope)
             }
             Overview.of(all.filter { it.bookId in included }, period, today) { names[it].orEmpty() }
         }
         Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).verticalScroll(rememberScrollState())) {
-            Headline(overview, period, settings)
+            Headline(overview, period, allBooks.firstOrNull { it.id == scope }?.kind ?: BookKind.BUSINESS, Owed.of(allBooks), settings)
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -117,7 +118,7 @@ fun OverviewScreen(model: AppViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-private fun Headline(overview: Overview, period: Period, settings: Settings) {
+private fun Headline(overview: Overview, period: Period, kind: BookKind, owed: Owed, settings: Settings) {
     val colors = LocalMoneyColors.current
     Column(Modifier.fillMaxWidth().background(colors.band).padding(start = 16.dp, end = 16.dp, bottom = 20.dp)) {
         Text("Net, ${period.label.lowercase()}", color = colors.onBand.copy(alpha = 0.8f))
@@ -126,9 +127,10 @@ private fun Headline(overview: Overview, period: Period, settings: Settings) {
             style = MaterialTheme.typography.displaySmall.figures, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-            BandFigure("Cash in", settings.format(overview.totals.inMinor))
-            BandFigure("Cash out", settings.format(overview.totals.outMinor))
+            BandFigure(kind.inLabel, settings.format(overview.totals.inMinor))
+            BandFigure(kind.outLabel, settings.format(overview.totals.outMinor))
         }
+        OwedRow(owed, settings)
     }
 }
 
@@ -176,7 +178,7 @@ private val shortMonth = DateTimeFormatter.ofPattern("MMM")
 private val longMonth = DateTimeFormatter.ofPattern("MMMM yyyy")
 
 @Composable
-private fun Months(months: List<MonthTotals>, settings: Settings) {
+fun Months(months: List<MonthTotals>, settings: Settings) {
     val colors = LocalMoneyColors.current
     var selected by rememberSaveable { mutableIntStateOf(months.lastIndex) }
     val largest = months.maxOf { maxOf(it.totals.inMinor, it.totals.outMinor) }

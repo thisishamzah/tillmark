@@ -59,6 +59,7 @@ import com.tillmark.app.AppViewModel
 import com.tillmark.app.R
 import com.tillmark.app.data.BookSummary
 import com.tillmark.core.Attachment
+import com.tillmark.core.BookKind
 import com.tillmark.core.Calculator
 import com.tillmark.core.Entry
 import com.tillmark.core.Money
@@ -67,19 +68,25 @@ import java.time.LocalTime
 import kotlinx.coroutines.launch
 
 private val starterModes = listOf("Cash", "Card", "Bank transfer")
-private val starterCategories = listOf("Sales", "Supplies", "Wages", "Rent", "Transport", "Food")
+private fun starterCategories(kind: BookKind) = when (kind) {
+    BookKind.BUSINESS -> listOf("Sales", "Supplies", "Wages", "Rent", "Transport", "Food")
+    BookKind.PERSON -> emptyList()
+    BookKind.PERSONAL -> listOf("Groceries", "Rent", "Transport", "Eating out", "Bills", "Health", "School", "Clothes")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Boolean, onDone: () -> Unit) {
+fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Boolean, startAmountMinor: Long, onDone: () -> Unit) {
     val settings by model.settings.collectAsStateWithLifecycle()
     val books by model.books.collectAsStateWithLifecycle()
     val parties by model.parties.collectAsStateWithLifecycle()
-    val usedCategories by model.categories.collectAsStateWithLifecycle()
+    val book = books?.firstOrNull { it.id == bookId }
+    val kind = book?.kind ?: BookKind.BUSINESS
+    val usedCategories by remember(kind) { model.categories(kind) }.collectAsStateWithLifecycle(emptyList())
     val usedModes by model.modes.collectAsStateWithLifecycle()
 
     var isIn by rememberSaveable { mutableStateOf(startsAsIn) }
-    var amount by rememberSaveable { mutableStateOf("") }
+    var amount by rememberSaveable { mutableStateOf(if (startAmountMinor > 0) Money.toInput(startAmountMinor) else "") }
     var party by rememberSaveable { mutableStateOf("") }
     var remark by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("") }
@@ -91,6 +98,8 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
     // Null means "whenever it is saved", so a screen left open does not record a stale time.
     var epochDay by rememberSaveable { mutableStateOf<Long?>(null) }
     var minuteOfDay by rememberSaveable { mutableStateOf<Int?>(null) }
+    var dueEpochDay by rememberSaveable { mutableStateOf<Long?>(null) }
+    var alsoBookId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     var isLoaded by rememberSaveable { mutableStateOf(entryId == 0L) }
     var isChanged by rememberSaveable { mutableStateOf(false) }
@@ -117,6 +126,7 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
             attachments = stored.attachments
             epochDay = stored.date.toEpochDay()
             minuteOfDay = stored.minuteOfDay
+            dueEpochDay = stored.due?.toEpochDay()
             isLoaded = true
         } else if (entryId == 0L && amount.isEmpty()) {
             amountFocus.requestFocus()
@@ -130,6 +140,7 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
             epochDay?.let(LocalDate::ofEpochDay) ?: LocalDate.now(),
             minuteOfDay ?: (now.hour * 60 + now.minute),
             party.trim(), remark.trim(), category.trim(), mode.trim(), attachments,
+            dueEpochDay?.let(LocalDate::ofEpochDay),
         )
     }
 
@@ -141,12 +152,15 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
         }
         if (isSaving) return
         isSaving = true
-        model.save(draft(minor)) {
+        val entry = draft(minor)
+        val copy = alsoBookId?.let { entry.copy(bookId = it, party = book?.name.orEmpty(), due = null) }
+        model.save(entry, copy) {
             isSaving = false
             if (addAnother) {
                 amount = ""
                 party = ""
                 remark = ""
+                dueEpochDay = null
                 attachments = emptyList()
                 readings.clear()
                 settledSuggestion = null
@@ -215,8 +229,8 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(isIn, { isIn = true; isChanged = true }, { Text("Cash in") })
-                FilterChip(!isIn, { isIn = false; isChanged = true }, { Text("Cash out") })
+                FilterChip(isIn, { isIn = true; isChanged = true }, { Text(kind.inLabel) })
+                FilterChip(!isIn, { isIn = false; isChanged = true }, { Text(kind.outLabel) })
             }
             val parsed = Money.parse(amount)
             OutlinedTextField(
@@ -242,21 +256,46 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
                 }
                 OutlinedButton({ dialog = EntryDialog.TIME }) { Text(minuteOfDay?.let(::readableTime) ?: "Now") }
             }
-            SuggestingField("Customer or supplier", party, parties.filter { party.isNotBlank() && it.contains(party.trim(), true) }) {
-                party = it
-                isChanged = true
+            if (kind == BookKind.PERSON) {
+                val due = dueEpochDay?.let(LocalDate::ofEpochDay)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton({ dialog = EntryDialog.DUE }) {
+                        Text(if (due == null) "Add due date" else dueLabel(due, LocalDate.now()).replaceFirstChar(Char::uppercase))
+                    }
+                    if (due != null) TextButton({ dueEpochDay = null; isChanged = true }) { Text("Remove due date") }
+                }
+            } else {
+                val label = if (kind == BookKind.PERSONAL) "Paid to" else "Customer or supplier"
+                SuggestingField(label, party, parties.filter { party.isNotBlank() && it.contains(party.trim(), true) }) {
+                    party = it
+                    isChanged = true
+                }
             }
             OutlinedTextField(
                 remark, { remark = it.take(300); isChanged = true }, Modifier.fillMaxWidth(), label = { Text("Note") },
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             )
-            SuggestingField("Category", category, (usedCategories + starterCategories).distinct()) {
+            SuggestingField("Category", category, (usedCategories + starterCategories(kind)).distinct()) {
                 category = it
                 isChanged = true
             }
             SuggestingField("Payment mode", mode, (usedModes + starterModes).distinct()) {
                 mode = it
                 isChanged = true
+            }
+            val cashBooks = books.orEmpty().filter { it.kind == BookKind.BUSINESS }
+            if (kind == BookKind.PERSON && entryId == 0L && cashBooks.isNotEmpty()) {
+                Column {
+                    Picker(
+                        cashBooks.firstOrNull { it.id == alsoBookId }?.let { "Also add to ${it.name}" } ?: "Also add to a cash book",
+                        alsoBookId != null,
+                        listOf("No cash book" to { alsoBookId = null }) + cashBooks.map { it.name to { alsoBookId = it.id } },
+                    )
+                    Text(
+                        "Only for money that really changed hands. The two entries are separate once saved.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             AttachmentSection(
                 model, attachments, readings, settings.readsOnline,
@@ -298,6 +337,10 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
             epochDay = it.toEpochDay()
             isChanged = true
         }
+        EntryDialog.DUE -> DateDialog(dueEpochDay?.let(LocalDate::ofEpochDay) ?: LocalDate.now().plusDays(30), close) {
+            dueEpochDay = it.toEpochDay()
+            isChanged = true
+        }
         EntryDialog.TIME -> TimeDialog(
             minuteOfDay ?: LocalTime.now().let { it.hour * 60 + it.minute }, close,
         ) {
@@ -331,7 +374,7 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
     }
 }
 
-private enum class EntryDialog { DATE, TIME, DISCARD, DELETE, MOVE, COPY }
+private enum class EntryDialog { DATE, DUE, TIME, DISCARD, DELETE, MOVE, COPY }
 
 @Composable
 private fun EntryMenu(onChoose: (EntryDialog) -> Unit) {

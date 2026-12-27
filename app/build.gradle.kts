@@ -14,8 +14,8 @@ android {
         applicationId = "com.tillmark.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.3.0"
+        versionCode = 5
+        versionName = "1.4.0"
         // Phones. The text reader ships native code for each kind of processor.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

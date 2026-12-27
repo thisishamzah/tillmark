@@ -15,6 +15,7 @@ import com.tillmark.app.export.ReportKind
 import com.tillmark.app.export.Reports
 import com.tillmark.app.ui.Reading
 import com.tillmark.core.Attachment
+import com.tillmark.core.BookKind
 import com.tillmark.core.Entry
 import com.tillmark.core.ReceiptFacts
 import com.tillmark.core.ReceiptParser
@@ -27,10 +28,13 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** A line at the bottom of the screen, with an optional Undo. */
@@ -48,28 +52,45 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val books: StateFlow<List<BookSummary>?> = shared(repository.books, null)
     val allEntries: StateFlow<List<Entry>?> = shared(repository.allEntries, null)
     val parties = shared(repository.parties, emptyList())
-    val categories = shared(repository.categories, emptyList())
     val modes = shared(repository.modes, emptyList())
 
+    private val startingSpending = Mutex()
     private val messageQueue = Channel<Message>(Channel.BUFFERED)
     val messages: Flow<Message> = messageQueue.receiveAsFlow()
 
+    fun categories(kind: BookKind): Flow<List<String>> = repository.categories(kind)
+    fun limits(bookId: Long): Flow<Map<String, Long>> = repository.limits(bookId)
     fun book(id: Long): Flow<BookEntity?> = repository.book(id)
     fun entries(bookId: Long): Flow<List<Entry>> = repository.entries(bookId)
     suspend fun entry(id: Long): Entry? = repository.entry(id)
 
-    fun addBook(name: String, isPerson: Boolean, onAdded: (Long) -> Unit) = run("Could not add the book") {
-        onAdded(repository.addBook(name, isPerson))
+    fun addBook(name: String, kind: BookKind, onAdded: (Long) -> Unit) = run("Could not add the book") {
+        onAdded(repository.addBook(name, kind))
     }
 
-    fun editBook(id: Long, name: String, isPerson: Boolean) = run("Could not save the book") {
-        repository.editBook(id, name, isPerson)
+    /** Opens the personal book, making it the first time. */
+    fun openSpending(onReady: (Long) -> Unit) = run("Could not start your spending book") {
+        val id = startingSpending.withLock {
+            repository.books.first().firstOrNull { it.kind == BookKind.PERSONAL }?.id
+                ?: repository.addBook("My spending", BookKind.PERSONAL)
+        }
+        onReady(id)
+    }
+
+    fun editBook(id: Long, name: String, kind: BookKind) = run("Could not save the book") {
+        repository.editBook(id, name, kind)
     }
 
     fun deleteBook(id: Long) = run("Could not delete the book") { repository.deleteBook(id) }
 
-    fun save(entry: Entry, onSaved: () -> Unit) = run("Could not save the entry") {
+    fun setLimit(bookId: Long, category: String, amountMinor: Long?) = run("Could not save the limit") {
+        repository.setLimit(bookId, category, amountMinor)
+    }
+
+    /** [copy] is written to another book at the same time, such as cash from a customer that went in the till. */
+    fun save(entry: Entry, copy: Entry? = null, onSaved: () -> Unit) = run("Could not save the entry") {
         repository.save(entry)
+        if (copy != null) repository.copyTo(copy, copy.bookId)
         onSaved()
     }
 

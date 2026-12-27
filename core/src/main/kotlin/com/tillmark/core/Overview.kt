@@ -33,15 +33,10 @@ data class Overview(
             val start = range?.start ?: shown.minOfOrNull { it.date } ?: today
             val end = range?.endInclusive ?: maxOf(today, start)
             val days = ChronoUnit.DAYS.between(start, end) + 1
-            val thisMonth = YearMonth.from(today)
-            val byMonth = entries.groupBy { YearMonth.from(it.date) }
             return Overview(
                 totals = totals,
                 previous = earlier.takeIf { it.isNotEmpty() }?.let(Ledger::totals),
-                months = (MONTHS_SHOWN - 1L downTo 0L).map { back ->
-                    val month = thisMonth.minusMonths(back)
-                    MonthTotals(month, Ledger.totals(byMonth[month].orEmpty()))
-                },
+                months = months(entries, today),
                 spending = Ledger.breakdown(out, "No category") { it.category },
                 income = Ledger.breakdown(shown.filter { it.isIn }, "No category") { it.category },
                 paidTo = Ledger.breakdown(out.filter { it.party.isNotBlank() }, "") { it.party },
@@ -51,6 +46,16 @@ data class Overview(
                 biggestExpense = out.maxByOrNull { it.amountMinor },
                 spentPerDayMinor = totals.outMinor / days,
             )
+        }
+
+        /** The last few months up to this one, oldest first, including those with no entries. */
+        fun months(entries: List<Entry>, today: LocalDate): List<MonthTotals> {
+            val thisMonth = YearMonth.from(today)
+            val byMonth = entries.groupBy { YearMonth.from(it.date) }
+            return (MONTHS_SHOWN - 1L downTo 0L).map { back ->
+                val month = thisMonth.minusMonths(back)
+                MonthTotals(month, Ledger.totals(byMonth[month].orEmpty()))
+            }
         }
 
         /** A month or year in progress is compared with the same days of the one before, not all of it. */

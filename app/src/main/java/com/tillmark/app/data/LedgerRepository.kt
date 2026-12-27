@@ -1,5 +1,6 @@
 package com.tillmark.app.data
 
+import com.tillmark.core.BookKind
 import com.tillmark.core.Entry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -7,8 +8,17 @@ import kotlinx.coroutines.flow.map
 class LedgerRepository(private val dao: LedgerDao, private val files: AttachmentStore) {
     val books: Flow<List<BookSummary>> = dao.books()
     val parties: Flow<List<String>> = dao.parties()
-    val categories: Flow<List<String>> = dao.categories()
     val modes: Flow<List<String>> = dao.modes()
+
+    fun categories(kind: BookKind): Flow<List<String>> = dao.categories(kind)
+
+    /** The monthly limits of a personal book, by category. */
+    fun limits(bookId: Long): Flow<Map<String, Long>> =
+        dao.limits(bookId).map { rows -> rows.associate { it.category to it.amountMinor } }
+
+    /** Null takes the limit away. */
+    suspend fun setLimit(bookId: Long, category: String, amountMinor: Long?) =
+        if (amountMinor == null) dao.removeLimit(bookId, category) else dao.setLimit(LimitEntity(bookId, category, amountMinor))
 
     fun book(id: Long): Flow<BookEntity?> = dao.book(id)
 
@@ -21,13 +31,13 @@ class LedgerRepository(private val dao: LedgerDao, private val files: Attachment
 
     suspend fun entry(id: Long): Entry? = dao.entry(id)?.toEntry()
 
-    suspend fun addBook(name: String, isPerson: Boolean): Long {
+    suspend fun addBook(name: String, kind: BookKind = BookKind.BUSINESS): Long {
         val now = System.currentTimeMillis()
-        return dao.insertBook(BookEntity(name = name.trim(), isPerson = isPerson, createdAt = now, updatedAt = now))
+        return dao.insertBook(BookEntity(name = name.trim(), kind = kind, createdAt = now, updatedAt = now))
     }
 
-    suspend fun editBook(id: Long, name: String, isPerson: Boolean) =
-        dao.editBook(id, name.trim(), isPerson, System.currentTimeMillis())
+    suspend fun editBook(id: Long, name: String, kind: BookKind) =
+        dao.editBook(id, name.trim(), kind, System.currentTimeMillis())
 
     suspend fun deleteBook(id: Long) {
         dao.deleteBook(id)
