@@ -71,7 +71,14 @@ fun TillmarkNavigation(model: AppViewModel) {
                 )
             }
             composable("settings") {
-                SettingsScreen(model, onBack = { nav.popBackStack("books", inclusive = false) })
+                SettingsScreen(
+                    model,
+                    onCurrency = { nav.navigate("currency") },
+                    onBack = { nav.popBackStack("books", inclusive = false) },
+                )
+            }
+            composable("currency") {
+                CurrencyScreen(model, onBack = { nav.popBackStack("settings", inclusive = false) })
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 76.dp))

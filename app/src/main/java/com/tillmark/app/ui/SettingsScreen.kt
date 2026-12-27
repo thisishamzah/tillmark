@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -33,7 +34,7 @@ import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
+fun SettingsScreen(model: AppViewModel, onCurrency: () -> Unit, onBack: () -> Unit) {
     val settings by model.settings.collectAsStateWithLifecycle()
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
         it?.let(model::exportBackup)
@@ -55,9 +56,14 @@ fun SettingsScreen(model: AppViewModel, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Amounts", style = MaterialTheme.typography.titleLarge)
+            OutlinedButton(onCurrency, Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                val code = settings.currencyCode
+                Text(if (code.isEmpty()) "Choose a currency" else "Currency: $code (${settings.symbol})")
+            }
             OutlinedTextField(
-                settings.symbol, { model.updateSettings(settings.copy(symbol = it.take(5))) },
-                Modifier.fillMaxWidth(), label = { Text("Currency symbol") }, singleLine = true,
+                settings.symbol,
+                { model.updateSettings(settings.copy(symbol = it.take(5), currencyCode = "", hasCents = true)) },
+                Modifier.fillMaxWidth(), label = { Text("Or type your own symbol") }, singleLine = true,
             )
             Column {
                 Grouping.entries.forEach { grouping ->

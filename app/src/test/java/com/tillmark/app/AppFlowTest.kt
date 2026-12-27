@@ -1,5 +1,6 @@
 package com.tillmark.app
 
+import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import com.tillmark.app.data.Settings
+import com.tillmark.app.export.Report
 import com.tillmark.app.export.ReportKind
 import com.tillmark.app.export.Reports
 import com.tillmark.core.EntryFilter
@@ -150,7 +152,22 @@ class BackupAndReportTest : AppFlow() {
         assertEquals(listOf(376544L, 376544L), books.map { it.balanceMinor })
 
         val lines = Ledger.lines(entriesOf("Job 14"), EntryFilter(), LocalDate.now())
-        runBlocking { Reports.share(app, ReportKind.EXCEL, "Job 14", "All time", lines, app.settings.settings.value) }
+        val report = Report("Job 14", "All time", lines)
+        val whatsApp = "com.whatsapp"
+        val file = runBlocking { Reports.share(app, ReportKind.EXCEL, report, app.settings.settings.value, whatsApp) }
+        assertEquals(whatsApp, file.`package`)
+        assertTrue(file.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
         assertTrue(File(app.cacheDir, "shared/Job 14.xlsx").length() > 500)
+        val text = runBlocking { Reports.share(app, ReportKind.TEXT, report, app.settings.settings.value, whatsApp) }
+        assertTrue(text.getStringExtra(Intent.EXTRA_TEXT)!!.contains("Net: $3,765.44"))
+        val csv = File(app.cacheDir, "saved.csv").apply { createNewFile() }
+        runBlocking { Reports.save(app, Uri.fromFile(csv), ReportKind.CSV, report, app.settings.settings.value) }
+        assertEquals(3, csv.readLines().size)
+
+        assertEquals(emptyList<Any>(), Reports.installedWhatsApps(app))
+        tapIcon("More")
+        tap("Export or share")
+        waitFor("Save to phone")
+        assertTrue(screen.onAllNodesWithText("Send on WhatsApp").fetchSemanticsNodes().isEmpty())
     }
 }

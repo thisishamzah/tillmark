@@ -1,8 +1,13 @@
 package com.tillmark.app
 
+import android.content.ComponentName
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -15,26 +20,53 @@ import com.tillmark.core.Grouping
 import java.io.File
 import java.time.LocalDate
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 @Config(sdk = [35], qualifiers = "w400dp-h860dp-xhdpi")
-class LightScreenshotTest : Screenshots("light")
+class LightScreenshotTest : WalkThrough("light")
 
 @Config(sdk = [35], qualifiers = "w400dp-h860dp-night-xhdpi")
-class DarkScreenshotTest : Screenshots("dark")
+class DarkScreenshotTest : WalkThrough("dark")
 
-/** Opens every screen with sample books and saves a picture of it in app/build/screenshots. */
-@RunWith(RobolectricTestRunner::class)
-@GraphicsMode(GraphicsMode.Mode.NATIVE)
-abstract class Screenshots(private val folder: String) {
-    @get:Rule
-    val screen = createAndroidComposeRule<MainActivity>()
+@Config(sdk = [35], qualifiers = "w400dp-h860dp-xhdpi")
+class ExportDialogTest : Screenshots("light") {
+    /** Pretends WhatsApp is installed. The dialog is its own window, so it is pictured by itself. */
+    @Test
+    fun exportDialog() {
+        val app = screen.activity.application as TillmarkApp
+        val launcher = ComponentName("com.whatsapp", "com.whatsapp.Main")
+        shadowOf(app.packageManager).apply {
+            addActivityIfNotPresent(launcher)
+            addIntentFilterForActivity(launcher, IntentFilter(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) })
+        }
+        runBlocking {
+            val shop = app.repository.addBook("Corner shop", isPerson = false)
+            app.repository.save(Entry(0, shop, true, 84_250, LocalDate.now(), 1090, "", "Till at closing"))
+        }
+        waitFor("Corner shop")
+        screen.onNodeWithText("Corner shop").performClick()
+        waitFor("Till at closing")
+        screen.onNodeWithContentDescription("More").performClick()
+        screen.onNodeWithText("Export or share").performClick()
+        waitFor("Send on WhatsApp")
+        capture("export", screen.onNode(isDialog()))
+        screen.onNodeWithText("Text message").performClick()
+        screen.onNodeWithText("Send on WhatsApp").performClick()
+        screen.waitUntil(10_000) { screen.onAllNodesWithText("Send on WhatsApp").fetchSemanticsNodes().isEmpty() }
+        val sent = shadowOf(app).nextStartedActivity
+        assertEquals("com.whatsapp", sent.`package`)
+        assertEquals(Intent.ACTION_SEND, sent.action)
+    }
+}
 
+abstract class WalkThrough(folder: String) : Screenshots(folder) {
     @Test
     fun walkThrough() {
         val app = screen.activity.application as TillmarkApp
@@ -72,15 +104,29 @@ abstract class Screenshots(private val folder: String) {
         screen.onNodeWithContentDescription("Settings").performClick()
         waitFor("Save a backup")
         capture("settings")
+        screen.onNodeWithText("Choose a currency").performClick()
+        waitFor("Pakistani Rupee")
+        capture("currency")
+        screen.onNodeWithText("Pakistani Rupee").performClick()
+        waitFor("Currency: PKR (Rs)")
+        assertEquals("Rs\u00A01,250.00", app.settings.settings.value.format(125_000))
     }
+}
 
-    private fun waitFor(text: String) = screen.waitUntil(10_000) {
+/** Saves pictures of the screens in app/build/screenshots. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+abstract class Screenshots(private val folder: String) {
+    @get:Rule
+    val screen = createAndroidComposeRule<MainActivity>()
+
+    protected fun waitFor(text: String) = screen.waitUntil(10_000) {
         screen.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
     }
 
-    private fun capture(name: String) {
+    protected fun capture(name: String, node: SemanticsNodeInteraction = screen.onRoot()) {
         val file = File("build/screenshots/$folder-$name.png").apply { parentFile?.mkdirs() }
-        val picture = screen.onRoot().captureToImage().asAndroidBitmap()
+        val picture = node.captureToImage().asAndroidBitmap()
         file.outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 }

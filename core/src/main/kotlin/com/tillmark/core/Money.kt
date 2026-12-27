@@ -15,11 +15,17 @@ enum class Grouping(val sample: String) {
 object Money {
     const val MAX_MINOR = 99_999_999_999_99L
 
-    fun format(minor: Long, symbol: String = "", grouping: Grouping = Grouping.THOUSANDS): String {
+    /** With [hasCents] false the decimals are left out, unless the amount really has some. */
+    fun format(
+        minor: Long, symbol: String = "", grouping: Grouping = Grouping.THOUSANDS, hasCents: Boolean = true,
+    ): String {
         val digits = BigDecimal.valueOf(minor).abs().movePointLeft(2).setScale(2).toPlainString()
         val (whole, cents) = digits.split('.')
         val sign = if (minor < 0) "-" else ""
-        return "$sign$symbol${group(whole, grouping)}.$cents"
+        // Symbols made of letters, such as Rs or CHF, need a gap before the digits.
+        val gap = if (symbol.lastOrNull()?.isLetter() == true) "\u00A0" else ""
+        val decimals = if (hasCents || cents != "00") ".$cents" else ""
+        return "$sign$symbol$gap${group(whole, grouping)}$decimals"
     }
 
     /** The plain form used to refill the amount field, such as 1250 or 99.5. */

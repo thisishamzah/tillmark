@@ -8,10 +8,10 @@ import androidx.lifecycle.viewModelScope
 import com.tillmark.app.data.BookEntity
 import com.tillmark.app.data.BookSummary
 import com.tillmark.app.data.Settings
+import com.tillmark.app.export.Report
 import com.tillmark.app.export.ReportKind
 import com.tillmark.app.export.Reports
 import com.tillmark.core.Entry
-import com.tillmark.core.LedgerLine
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -84,11 +84,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         onAttached(receipts.import(photo))
     }
 
-    fun share(
-        kind: ReportKind, bookName: String, subtitle: String, lines: List<LedgerLine>, onReady: (Intent) -> Unit,
-    ) = run("Could not make the report") {
-        onReady(Reports.share(app, kind, bookName, subtitle, lines, settings.value))
+    fun shareReport(kind: ReportKind, report: Report, appPackage: String?, onReady: (Intent) -> Unit) =
+        run("Could not make the report") {
+            onReady(Reports.share(app, kind, report, settings.value, appPackage))
+        }
+
+    fun saveReport(kind: ReportKind, report: Report, target: Uri) = run("Could not save the report") {
+        Reports.save(app, target, kind, report, settings.value)
+        messageQueue.send(Message("Report saved"))
     }
+
+    fun show(text: String) = run("Something went wrong") { messageQueue.send(Message(text)) }
 
     fun updateSettings(settings: Settings) = app.settings.update(settings)
 

@@ -44,7 +44,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,7 +52,7 @@ import com.tillmark.app.AppViewModel
 import com.tillmark.app.R
 import com.tillmark.app.data.BookEntity
 import com.tillmark.app.data.Settings
-import com.tillmark.app.export.ReportKind
+import com.tillmark.app.export.Report
 import com.tillmark.core.Entry
 import com.tillmark.core.EntryFilter
 import com.tillmark.core.Ledger
@@ -77,12 +76,12 @@ fun BookScreen(
     val book by bookFlow.collectAsStateWithLifecycle(null)
     val entries by entryFlow.collectAsStateWithLifecycle(null)
     val settings by model.settings.collectAsStateWithLifecycle()
-    val context = LocalContext.current
 
     var filter by remember { mutableStateOf(EntryFilter()) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var showSummary by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
+    var exporting by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf(false) }
 
     val today = LocalDate.now()
@@ -90,11 +89,6 @@ fun BookScreen(
     val lines = remember(entries, filter, today) { Ledger.lines(all, filter, today) }
     val days = remember(lines) { Ledger.days(lines) }
     val totals = remember(lines) { Ledger.totals(lines.map { it.entry }) }
-
-    fun share(kind: ReportKind) {
-        val name = book?.name ?: return
-        model.share(kind, name, describe(filter), lines) { context.startActivity(it) }
-    }
 
     Scaffold(
         topBar = {
@@ -107,8 +101,8 @@ fun BookScreen(
                         if (!searching) filter = filter.copy(query = "")
                     }
                     BookMenu(
-                        canShare = lines.isNotEmpty(),
-                        onShare = ::share,
+                        canExport = lines.isNotEmpty(),
+                        onExport = { exporting = true },
                         onEdit = { editing = true },
                         onDelete = { deleting = true },
                     )
@@ -166,6 +160,9 @@ fun BookScreen(
             model.editBook(bookId, name, isPerson)
         }
     }
+    if (exporting && current != null) {
+        ExportDialog(model, Report(current.name, describe(filter), lines)) { exporting = false }
+    }
     if (deleting && current != null) {
         ConfirmDialog(
             "Delete ${current.name}?",
@@ -181,7 +178,7 @@ fun BookScreen(
 }
 
 @Composable
-private fun BookMenu(canShare: Boolean, onShare: (ReportKind) -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun BookMenu(canExport: Boolean, onExport: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         BarIcon(R.drawable.ic_more, "More") { open = true }
@@ -189,8 +186,7 @@ private fun BookMenu(canShare: Boolean, onShare: (ReportKind) -> Unit, onEdit: (
             @Composable
             fun option(text: String, enabled: Boolean = true, onClick: () -> Unit) =
                 DropdownMenuItem({ Text(text) }, { open = false; onClick() }, enabled = enabled)
-            option("Share as PDF", canShare) { onShare(ReportKind.PDF) }
-            option("Share as Excel", canShare) { onShare(ReportKind.EXCEL) }
+            option("Export or share", canExport) { onExport() }
             option("Edit book") { onEdit() }
             option("Delete book") { onDelete() }
         }

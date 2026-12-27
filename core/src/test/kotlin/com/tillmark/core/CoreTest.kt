@@ -29,6 +29,29 @@ class CoreTest {
     }
 
     @Test
+    fun `letter symbols get a gap and whole currencies drop empty cents`() {
+        assertEquals("Rs\u00A01,250.00", Money.format(125000, "Rs"))
+        assertEquals("-¥1,250", Money.format(-125000, "¥", hasCents = false))
+        assertEquals("¥12.50", Money.format(1250, "¥", hasCents = false))
+    }
+
+    @Test
+    fun `csv quotes commas and defuses formulas`() {
+        val line = LedgerLine(entry(1, 12345, false, party = "A, \"B\"", remark = "=1+1"), -12345)
+        val row = Csv.write(listOf(line)).split("\r\n")[1]
+        assertEquals("2026-03-31,10:00,\"A, \"\"B\"\"\",'=1+1,,,,123.45,-123.45", row)
+    }
+
+    @Test
+    fun `text message has totals and says what it leaves out`() {
+        val entries = (1L..32L).map { entry(it, 100, true, party = "P$it") }
+        val text = TextMessage.write("Shop", "All time", Ledger.lines(entries, EntryFilter(), today)) { Money.format(it, "$") }
+        assertTrue(text.contains("Net: $32.00"))
+        assertTrue(text.contains("P32") && !text.contains("P2\n"))
+        assertTrue(text.endsWith("and 2 earlier entries"))
+    }
+
+    @Test
     fun `parses amounts and sums`() {
         assertEquals(125050L, Money.parse("1,250.50"))
         assertEquals(19100L, Money.parse("120+35.5*2"))

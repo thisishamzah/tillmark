@@ -14,8 +14,8 @@ android {
         applicationId = "com.tillmark.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
     }
 
     // Kept in the project so test builds from any computer can update each other. Not for the Play Store.

@@ -1,5 +1,6 @@
 package com.tillmark.app.export
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
@@ -7,51 +8,90 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import android.net.Uri
 import android.text.TextPaint
 import android.text.TextUtils
 import androidx.core.content.FileProvider
 import com.tillmark.app.data.Settings
+import com.tillmark.core.Csv
 import com.tillmark.core.Ledger
 import com.tillmark.core.LedgerLine
+import com.tillmark.core.TextMessage
 import com.tillmark.core.Xlsx
 import java.io.File
+import java.io.IOException
 import java.io.OutputStream
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-enum class ReportKind(val extension: String, val mime: String) {
-    PDF("pdf", "application/pdf"),
-    EXCEL("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+enum class ReportKind(val label: String, val extension: String, val mime: String) {
+    PDF("PDF document", "pdf", "application/pdf"),
+    EXCEL("Excel workbook", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    CSV("CSV file for other spreadsheets", "csv", "text/csv"),
+    TEXT("Text message", "txt", "text/plain"),
 }
 
+/** What to export: the entries on screen, newest first, and the words that describe them. */
+data class Report(val bookName: String, val subtitle: String, val lines: List<LedgerLine>)
+
+data class ChatApp(val label: String, val packageName: String)
+
 object Reports {
-    /** Writes the report and returns the share sheet for it. [lines] arrive newest first. */
-    suspend fun share(
-        context: Context, kind: ReportKind, bookName: String, subtitle: String, lines: List<LedgerLine>, settings: Settings,
-    ): Intent = withContext(Dispatchers.IO) {
-        val folder = File(context.cacheDir, "shared").apply {
-            deleteRecursively()
-            mkdirs()
-        }
-        val safeName = bookName.replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim().take(40).ifEmpty { "Book" }
-        val file = File(folder, "$safeName.${kind.extension}")
-        val oldestFirst = lines.asReversed()
-        file.outputStream().use { out ->
-            when (kind) {
-                ReportKind.PDF -> PdfReport(bookName, subtitle, oldestFirst, settings).write(out)
-                ReportKind.EXCEL -> Xlsx.write(out, oldestFirst)
-            }
-        }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-        val send = Intent(Intent.ACTION_SEND)
-            .setType(kind.mime)
-            .putExtra(Intent.EXTRA_STREAM, uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        send.clipData = android.content.ClipData.newRawUri(null, uri)
-        Intent.createChooser(send, "Share report")
+    private val whatsApps = listOf(
+        ChatApp("WhatsApp", "com.whatsapp"),
+        ChatApp("WhatsApp Business", "com.whatsapp.w4b"),
+    )
+
+    /** Android only answers for the apps listed under queries in the manifest. */
+    fun installedWhatsApps(context: Context): List<ChatApp> =
+        whatsApps.filter { context.packageManager.getLaunchIntentForPackage(it.packageName) != null }
+
+    fun fileName(kind: ReportKind, bookName: String): String {
+        val safe = bookName.replace(Regex("[^\\p{L}\\p{M}\\p{N} _-]"), "").trim().take(40).ifEmpty { "Book" }
+        return "$safe.${kind.extension}"
     }
+
+    fun write(out: OutputStream, kind: ReportKind, report: Report, settings: Settings) {
+        val oldestFirst = report.lines.asReversed()
+        when (kind) {
+            ReportKind.PDF -> PdfReport(report.bookName, report.subtitle, oldestFirst, settings).write(out)
+            ReportKind.EXCEL -> Xlsx.write(out, oldestFirst)
+            ReportKind.CSV -> out.write(Csv.write(oldestFirst).toByteArray())
+            ReportKind.TEXT -> out.write(message(report, settings).toByteArray())
+        }
+    }
+
+    suspend fun save(context: Context, target: Uri, kind: ReportKind, report: Report, settings: Settings) =
+        withContext(Dispatchers.IO) {
+            val out = context.contentResolver.openOutputStream(target, "wt") ?: throw IOException("Cannot open the file")
+            out.use { write(it, kind, report, settings) }
+        }
+
+    /** Opens [appPackage] with the report ready to send, or the system share sheet when it is null. */
+    suspend fun share(
+        context: Context, kind: ReportKind, report: Report, settings: Settings, appPackage: String?,
+    ): Intent = withContext(Dispatchers.IO) {
+        val send = Intent(Intent.ACTION_SEND).setType(kind.mime)
+        if (kind == ReportKind.TEXT) {
+            send.putExtra(Intent.EXTRA_TEXT, message(report, settings))
+        } else {
+            val folder = File(context.cacheDir, "shared").apply {
+                deleteRecursively()
+                mkdirs()
+            }
+            val file = File(folder, fileName(kind, report.bookName))
+            file.outputStream().use { write(it, kind, report, settings) }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            send.putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            send.clipData = ClipData.newRawUri(null, uri)
+        }
+        if (appPackage != null) send.setPackage(appPackage) else Intent.createChooser(send, "Share report")
+    }
+
+    private fun message(report: Report, settings: Settings) =
+        TextMessage.write(report.bookName, report.subtitle, report.lines, settings::format)
 }
 
 internal class PdfReport(
