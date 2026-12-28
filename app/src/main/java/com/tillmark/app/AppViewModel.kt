@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.tillmark.app.daily.Schedule
+import com.tillmark.app.data.AutoBackupState
 import com.tillmark.app.data.BookEntity
 import com.tillmark.app.data.BookSummary
 import com.tillmark.app.data.ReadingProblem
@@ -17,8 +19,10 @@ import com.tillmark.app.ui.Reading
 import com.tillmark.core.Attachment
 import com.tillmark.core.BookKind
 import com.tillmark.core.Entry
+import com.tillmark.core.Every
 import com.tillmark.core.ReceiptFacts
 import com.tillmark.core.ReceiptParser
+import com.tillmark.core.Repeat
 import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 import java.util.Locale
@@ -26,6 +30,7 @@ import java.util.concurrent.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -53,6 +58,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val allEntries: StateFlow<List<Entry>?> = shared(repository.allEntries, null)
     val parties = shared(repository.parties, emptyList())
     val modes = shared(repository.modes, emptyList())
+    val repeats: StateFlow<List<Repeat>?> = shared(repository.repeats, null)
+    val autoBackup: StateFlow<AutoBackupState?> = app.autoBackup.state
+
+    /** Set when a due date notification was tapped, until the ledger is shown. */
+    val wantsLedger = MutableStateFlow(false)
 
     private val startingSpending = Mutex()
     private val messageQueue = Channel<Message>(Channel.BUFFERED)
@@ -88,8 +98,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** [copy] is written to another book at the same time, such as cash from a customer that went in the till. */
-    fun save(entry: Entry, copy: Entry? = null, onSaved: () -> Unit) = run("Could not save the entry") {
-        repository.save(entry)
+    fun save(entry: Entry, copy: Entry? = null, every: Every? = null, onSaved: () -> Unit) = run("Could not save the entry") {
+        if (every == null) repository.save(entry) else repository.saveRepeating(entry, every, LocalDate.now())
         if (copy != null) repository.copyTo(copy, copy.bookId)
         onSaved()
     }
@@ -105,8 +115,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    /** Also runs when the app opens, so entries are there even if the phone held back the daily check. */
+    fun addRepeats() = run("Could not add your repeating entries") {
+        val count = repository.addRepeats(LocalDate.now()).size
+        if (count > 0) messageQueue.send(Message(if (count == 1) "Added 1 repeating entry" else "Added $count repeating entries"))
+    }
+
+    fun changeRepeat(repeat: Repeat) = run("Could not change it") { repository.setRepeat(repeat) }
+
+    fun stopRepeat(repeat: Repeat) = run("Could not stop it") {
+        repository.deleteRepeat(repeat.id)
+        messageQueue.send(Message("Stopped repeating") { run("Could not bring it back") { repository.setRepeat(repeat) } })
+    }
+
+    fun startAutoBackup(target: Uri) = run("That place doesn't let Tillmark save there again. Choose another.") {
+        app.autoBackup.start(target)
+        Schedule.backup(app, needsNetwork = app.autoBackup.state.value?.isOnThisPhone == false)
+        backUpNow()
+    }
+
+    fun backUpNow() = run("Could not back up") {
+        messageQueue.send(Message(if (app.autoBackup.save()) "Backup saved" else "Could not write the backup"))
+    }
+
+    fun stopAutoBackup() {
+        app.autoBackup.stop()
+        Schedule.stopBackup(app)
+    }
+
+    fun canLock(): Boolean = app.lock.isPossible()
+
     fun move(entry: Entry, to: BookSummary) = run("Could not move the entry") {
-        repository.save(entry.copy(bookId = to.id))
+        repository.save(entry.copy(bookId = to.id, settlesId = null))
         messageQueue.send(Message("Moved to ${to.name}"))
     }
 

@@ -89,7 +89,7 @@ private fun firstStep(kind: BookKind) = when (kind) {
 @Composable
 fun BookScreen(
     model: AppViewModel, bookId: Long, onBack: () -> Unit, onAdd: (Boolean) -> Unit, onEdit: (Entry) -> Unit,
-    onSettle: (Long) -> Unit,
+    onRepeats: () -> Unit, onSettle: (Long) -> Unit,
 ) {
     val bookFlow = remember(bookId) { model.book(bookId) }
     val entryFlow = remember(bookId) { model.entries(bookId) }
@@ -108,6 +108,7 @@ fun BookScreen(
     val all = entries.orEmpty()
     val kind = book?.kind ?: BookKind.BUSINESS
     val debt = remember(entries, kind, today) { if (kind == BookKind.PERSON) Debts.of(all, today) else null }
+    val byId = remember(entries) { all.associateBy { it.id } }
     val matching = remember(entries, filter, today) { Ledger.lines(all, filter, today) }
     val lines = if (view == BookView.UNPAID && debt != null) {
         matching.filter { (debt.unpaid[it.entry.id] ?: 0) > 0 }
@@ -131,6 +132,7 @@ fun BookScreen(
                         kind,
                         canExport = matching.isNotEmpty(),
                         onExport = { exporting = true },
+                        onRepeats = onRepeats,
                         onEdit = { editing = true },
                         onDelete = { deleting = true },
                     )
@@ -185,7 +187,8 @@ fun BookScreen(
                 else -> days.forEach { day ->
                     item(key = "day-${day.date}") { DayHeading(day, today, settings, showsNet = debt == null) }
                     items(day.lines, key = { it.entry.id }) { line ->
-                        EntryRow(line, kind, settings, debt, today) { onEdit(line.entry) }
+                        val pays = if (debt == null) null else byId[line.entry.settlesId]?.takeIf { it.isIn != line.entry.isIn }
+                        EntryRow(line, kind, settings, debt, today, pays) { onEdit(line.entry) }
                     }
                 }
             }
@@ -220,7 +223,7 @@ fun BookScreen(
 }
 
 @Composable
-private fun BookMenu(kind: BookKind, canExport: Boolean, onExport: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun BookMenu(kind: BookKind, canExport: Boolean, onExport: () -> Unit, onRepeats: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         BarIcon(R.drawable.ic_more, "More") { open = true }
@@ -229,6 +232,7 @@ private fun BookMenu(kind: BookKind, canExport: Boolean, onExport: () -> Unit, o
             fun option(text: String, enabled: Boolean = true, onClick: () -> Unit) =
                 DropdownMenuItem({ Text(text) }, { open = false; onClick() }, enabled = enabled)
             option(if (kind == BookKind.PERSON) "Share statement" else "Export or share", canExport) { onExport() }
+            option("Repeating entries") { onRepeats() }
             option("Edit ${kind.noun}") { onEdit() }
             option("Delete ${kind.noun}") { onDelete() }
         }
@@ -385,7 +389,7 @@ private fun DayHeading(day: LedgerDay, today: LocalDate, settings: Settings, sho
 }
 
 @Composable
-fun EntryRow(line: LedgerLine, kind: BookKind, settings: Settings, debt: Debt?, today: LocalDate, onClick: () -> Unit) {
+fun EntryRow(line: LedgerLine, kind: BookKind, settings: Settings, debt: Debt?, today: LocalDate, pays: Entry? = null, onClick: () -> Unit) {
     val entry = line.entry
     val colors = LocalMoneyColors.current
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -409,6 +413,12 @@ fun EntryRow(line: LedgerLine, kind: BookKind, settings: Settings, debt: Debt?, 
                     Icon(painterResource(R.drawable.ic_receipt), "Has attachments", Modifier.padding(start = 6.dp).size(16.dp), quiet)
                 }
             }
+            if (pays != null) {
+                Text(
+                    "Pays ${debtTitle(pays, kind)}", color = quiet, style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
             debt?.unpaid?.get(entry.id)?.let { left -> PaidStatus(entry, left, settings, today) }
         }
         Column(horizontalAlignment = Alignment.End) {
@@ -427,6 +437,10 @@ fun EntryRow(line: LedgerLine, kind: BookKind, settings: Settings, debt: Debt?, 
     }
     HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
 }
+
+/** What one entry in a person's book is called. */
+fun debtTitle(entry: Entry, kind: BookKind): String =
+    entry.remark.ifBlank { entry.category }.ifBlank { if (entry.isIn) kind.inLabel else kind.outLabel }
 
 /** Whether one debt was paid, in words as well as color. */
 @Composable

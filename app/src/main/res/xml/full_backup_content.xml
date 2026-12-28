@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Google keeps at most 25 MB for each app, so photos only go along when moving to a new phone. -->
 <full-backup-content>
     <include domain="database" path="." />
-    <include domain="sharedpref" path="." />
-    <include domain="file" path="receipts/" />
+    <include domain="sharedpref" path="settings.xml" />
+    <include domain="file" path="receipts/" requireFlags="deviceToDeviceTransfer" />
 </full-backup-content>

@@ -4,8 +4,11 @@ import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
 import com.tillmark.core.BookKind
+import com.tillmark.core.Every
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
+import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -23,8 +26,35 @@ class Backup(
     private val dao = database.dao()
 
     suspend fun export(target: Uri) = withContext(Dispatchers.IO) {
+        val output = context.contentResolver.openOutputStream(target, "wt") ?: throw IOException("Cannot open the file")
+        output.use { read().write(it) }
+    }
+
+    /** Everything a backup holds, read at one moment. */
+    inner class Contents(private val data: ByteArray, private val photos: List<File>, val bookCount: Int) {
+        /** The same for as long as nothing has changed. Attached files never change under one name. */
+        val fingerprint: String by lazy {
+            MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+        }
+
+        fun write(output: OutputStream) {
+            val zip = ZipOutputStream(output)
+            zip.putNextEntry(ZipEntry(DATA_FILE))
+            zip.write(data)
+            zip.closeEntry()
+            for (photo in photos.filter { it.exists() }) {
+                zip.putNextEntry(ZipEntry(PHOTO_FOLDER + photo.name))
+                photo.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+            zip.finish()
+        }
+    }
+
+    suspend fun read(): Contents = database.withTransaction {
         val photos = mutableListOf<File>()
         val books = JSONArray()
+        val repeats = dao.repeatsNow().groupBy { it.bookId }
         for (book in dao.allBooks()) {
             val entries = JSONArray()
             for (entry in dao.entriesNow(book.id)) {
@@ -38,20 +68,11 @@ class Backup(
                     .put("createdAt", book.createdAt)
                     .put("updatedAt", book.updatedAt)
                     .put("limits", JSONObject(dao.limitsNow(book.id).associate { it.category to it.amountMinor }))
+                    .put("repeats", JSONArray(repeats[book.id].orEmpty().map { it.toJson() }))
                     .put("entries", entries),
             )
         }
-        val output = context.contentResolver.openOutputStream(target, "wt") ?: throw IOException("Cannot open the file")
-        ZipOutputStream(output).use { zip ->
-            zip.putNextEntry(ZipEntry(DATA_FILE))
-            zip.write(JSONObject().put("version", VERSION).put("books", books).toString().toByteArray())
-            zip.closeEntry()
-            for (photo in photos.filter { it.exists() }) {
-                zip.putNextEntry(ZipEntry(PHOTO_FOLDER + photo.name))
-                photo.inputStream().use { it.copyTo(zip) }
-                zip.closeEntry()
-            }
-        }
+        Contents(JSONObject().put("version", VERSION).put("books", books).toString().toByteArray(), photos, books.length())
     }
 
     /**
@@ -100,7 +121,12 @@ class Backup(
         json.optJSONObject("limits")?.let { limits ->
             for (category in limits.keys()) dao.setLimit(LimitEntity(bookId, category, limits.getLong(category).also { require(it > 0) }))
         }
+        json.optJSONArray("repeats")?.let { repeats ->
+            for (i in 0 until repeats.length()) dao.setRepeat(readRepeat(repeats.getJSONObject(i), bookId))
+        }
         val entries = json.getJSONArray("entries")
+        val newIds = mutableMapOf<Long, Long>()
+        val matches = mutableMapOf<Long, Long>()
         for (i in 0 until entries.length()) {
             val item = entries.getJSONObject(i)
             val entryId = dao.insertEntry(
@@ -118,8 +144,39 @@ class Backup(
                 ),
             )
             dao.insertAttachments(readAttachments(item, photoNames).map { it.copy(entryId = entryId) })
+            if (item.has("id")) newIds[item.getLong("id")] = entryId
+            if (item.has("settles")) matches[entryId] = item.getLong("settles")
         }
+        for ((payment, target) in matches) newIds[target]?.let { dao.setSettles(payment, it) }
     }
+
+    private fun readRepeat(json: JSONObject, bookId: Long) = RepeatEntity(
+        bookId = bookId,
+        every = Every.valueOf(json.getString("every")),
+        startEpochDay = json.getLong("startEpochDay"),
+        done = json.getInt("done").also { require(it > 0) },
+        isIn = json.getBoolean("isIn"),
+        amountMinor = json.getLong("amountMinor").also { require(it > 0) },
+        minuteOfDay = json.getInt("minuteOfDay").coerceIn(0, 1439),
+        party = json.optString("party"),
+        remark = json.optString("remark"),
+        category = json.optString("category"),
+        mode = json.optString("mode"),
+        dueEpochDay = if (json.isNull("dueEpochDay")) null else json.getLong("dueEpochDay"),
+    )
+
+    private fun RepeatEntity.toJson() = JSONObject()
+        .put("every", every.name)
+        .put("startEpochDay", startEpochDay)
+        .put("done", done)
+        .put("isIn", isIn)
+        .put("amountMinor", amountMinor)
+        .put("minuteOfDay", minuteOfDay)
+        .put("party", party)
+        .put("remark", remark)
+        .put("category", category)
+        .put("mode", mode)
+        .put("dueEpochDay", dueEpochDay)
 
     /** Before version 3, a backup only said whether a book was for a person. */
     private fun readKind(json: JSONObject): BookKind = when {
@@ -143,6 +200,8 @@ class Backup(
     )
 
     private fun EntryEntity.toJson() = JSONObject()
+        .put("id", id)
+        .put("settles", settlesId)
         .put("isIn", isIn)
         .put("amountMinor", amountMinor)
         .put("epochDay", epochDay)
@@ -154,7 +213,7 @@ class Backup(
         .put("dueEpochDay", dueEpochDay)
 
     private companion object {
-        const val VERSION = 3
+        const val VERSION = 4
         const val DATA_FILE = "tillmark.json"
         const val PHOTO_FOLDER = "receipts/"
     }

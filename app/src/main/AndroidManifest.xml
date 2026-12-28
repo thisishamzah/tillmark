@@ -4,8 +4,8 @@
 
     <!-- Used only when the person chooses to have receipts read online, in Settings. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- The on-phone text reader asks for this, and has the services removed below, only to report usage to Google. -->
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+    <!-- Due dates, repeating entries and backup problems. Android 13 and later ask the person first. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <queries>
         <package android:name="com.whatsapp" />
@@ -32,6 +32,7 @@
             </intent-filter>
         </activity>
 
+        <!-- The on-phone text reader has these only to report usage to Google. -->
         <service
             android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
             tools:node="remove" />
@@ -41,6 +42,17 @@
         <receiver
             android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver"
             tools:node="remove" />
+
+        <!-- TillmarkApp sets up background work itself, when it is first needed. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                tools:node="remove" />
+        </provider>
 
         <provider
             android:name="androidx.core.content.FileProvider"

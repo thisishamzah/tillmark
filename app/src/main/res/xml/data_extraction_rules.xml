@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
+    <!-- Google keeps at most 25 MB for each app and saves nothing above that, so photos are left out. -->
     <cloud-backup>
         <include domain="database" path="." />
-        <include domain="sharedpref" path="." />
-        <include domain="file" path="receipts/" />
+        <include domain="sharedpref" path="settings.xml" />
     </cloud-backup>
     <device-transfer>
         <include domain="database" path="." />
-        <include domain="sharedpref" path="." />
+        <include domain="sharedpref" path="settings.xml" />
         <include domain="file" path="receipts/" />
     </device-transfer>
 </data-extraction-rules>

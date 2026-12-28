@@ -8,6 +8,8 @@ import com.tillmark.app.data.Backup
 import com.tillmark.app.data.LedgerRepository
 import com.tillmark.core.Attachment
 import com.tillmark.core.BookKind
+import com.tillmark.core.Entry
+import com.tillmark.core.Every
 import java.io.File
 import java.time.LocalDate
 import java.util.zip.ZipEntry
@@ -71,6 +73,36 @@ class UpgradeTest {
             assertEquals(1, repository.entries(1).first().size)
             repository.save(entries[0])
             assertEquals(entries, repository.entries(1).first().sortedBy { it.id })
+        }
+        database.close()
+    }
+
+    @Test
+    fun everythingFromVersionThreeIsKept() {
+        oldDatabase(3) { db ->
+            db.execSQL("INSERT INTO books (id, name, kind, createdAt, updatedAt) VALUES (1, 'Shop', 'BUSINESS', 5, 6), (2, 'Maya', 'PERSON', 5, 7), (3, 'My spending', 'PERSONAL', 5, 8)")
+            db.execSQL(
+                "INSERT INTO entries (id, bookId, isIn, amountMinor, epochDay, minuteOfDay, party, remark, category, mode, dueEpochDay) VALUES " +
+                    "(1, 1, 1, 9900, 20000, 600, 'Walk-in', 'Till', 'Sales', 'Cash', NULL), (2, 2, 0, 4500, 20001, 610, '', 'Cakes', '', '', 20031), " +
+                    "(3, 3, 0, 700, 20002, 620, 'Market', '', 'Groceries', 'Card', NULL)",
+            )
+            db.execSQL("INSERT INTO attachments (entryId, file, name) VALUES (2, 'b.pdf', 'Bill')")
+            db.execSQL("INSERT INTO limits (bookId, category, amountMinor) VALUES (3, '', 90000)")
+        }
+        val database = AppDatabase.open(context)
+        val repository = LedgerRepository(database.dao(), AttachmentStore(context))
+        runBlocking {
+            assertEquals(
+                listOf(
+                    Entry(1, 1, true, 9900, LocalDate.ofEpochDay(20000), 600, "Walk-in", "Till", "Sales", "Cash"),
+                    Entry(2, 2, false, 4500, LocalDate.ofEpochDay(20001), 610, "", "Cakes", due = LocalDate.ofEpochDay(20031), attachments = listOf(Attachment("b.pdf", "Bill"))),
+                    Entry(3, 3, false, 700, LocalDate.ofEpochDay(20002), 620, "Market", "", "Groceries", "Card"),
+                ),
+                (1L..3L).map { repository.entry(it)!! },
+            )
+            assertEquals(mapOf("" to 90000L), repository.limits(3).first())
+            assertEquals(listOf("My spending", "Maya", "Shop"), repository.books.first().map { it.name })
+            assertTrue(repository.repeats.first().isEmpty())
         }
         database.close()
     }
@@ -149,6 +181,27 @@ class BackupFormatTest {
         assertEquals(listOf("Receipt photo", "Invoice 12.pdf"), copied.map { it.name })
         assertTrue(copied[1].isPdf)
         assertEquals("%PDF", files.file(copied[1].file).readText())
+        database.close()
+    }
+
+    @Test
+    fun matchesAndRepeatsPointAtTheirOwnCopies() = runBlocking {
+        val today = LocalDate.of(2026, 12, 28)
+        val maya = repository.addBook("Maya", BookKind.PERSON)
+        repository.save(Entry(0, maya, false, 100, today.minusDays(9), 600, remark = "First"))
+        repository.save(Entry(0, maya, false, 60, today.minusDays(8), 600, remark = "Second"))
+        val second = repository.entries(maya).first().first { it.remark == "Second" }
+        repository.save(Entry(0, maya, true, 60, today, 600, remark = "Paid", settlesId = second.id))
+        repository.saveRepeating(Entry(0, maya, false, 25, today, 600, remark = "Weekly bread", due = today.plusDays(3)), Every.WEEK, today)
+        val file = File(context.cacheDir, "all.zip").apply { createNewFile() }
+        backup.export(Uri.fromFile(file))
+        backup.import(Uri.fromFile(file))
+
+        val copy = repository.books.first().first { it.id != maya }.id
+        val entries = repository.entries(copy).first()
+        assertEquals(entries.first { it.remark == "Second" }.id, entries.first { it.remark == "Paid" }.settlesId)
+        val (original, copied) = repository.repeats.first().sortedBy { it.id }
+        assertEquals(original.copy(id = copied.id, entry = original.entry.copy(bookId = copy)), copied)
         database.close()
     }
 }

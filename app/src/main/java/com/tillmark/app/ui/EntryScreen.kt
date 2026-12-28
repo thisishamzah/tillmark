@@ -58,11 +58,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tillmark.app.AppViewModel
 import com.tillmark.app.R
 import com.tillmark.app.data.BookSummary
+import com.tillmark.app.data.Settings
 import com.tillmark.core.Attachment
 import com.tillmark.core.BookKind
 import com.tillmark.core.Calculator
+import com.tillmark.core.Debts
 import com.tillmark.core.Entry
+import com.tillmark.core.Every
 import com.tillmark.core.Money
+import com.tillmark.core.Repeat
 import java.time.LocalDate
 import java.time.LocalTime
 import kotlinx.coroutines.launch
@@ -99,6 +103,8 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
     var epochDay by rememberSaveable { mutableStateOf<Long?>(null) }
     var minuteOfDay by rememberSaveable { mutableStateOf<Int?>(null) }
     var dueEpochDay by rememberSaveable { mutableStateOf<Long?>(null) }
+    var settlesId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var every by rememberSaveable { mutableStateOf<Every?>(null) }
     var alsoBookId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     var isLoaded by rememberSaveable { mutableStateOf(entryId == 0L) }
@@ -127,6 +133,7 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
             epochDay = stored.date.toEpochDay()
             minuteOfDay = stored.minuteOfDay
             dueEpochDay = stored.due?.toEpochDay()
+            settlesId = stored.settlesId
             isLoaded = true
         } else if (entryId == 0L && amount.isEmpty()) {
             amountFocus.requestFocus()
@@ -140,7 +147,7 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
             epochDay?.let(LocalDate::ofEpochDay) ?: LocalDate.now(),
             minuteOfDay ?: (now.hour * 60 + now.minute),
             party.trim(), remark.trim(), category.trim(), mode.trim(), attachments,
-            dueEpochDay?.let(LocalDate::ofEpochDay),
+            dueEpochDay?.let(LocalDate::ofEpochDay), settlesId,
         )
     }
 
@@ -153,14 +160,16 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
         if (isSaving) return
         isSaving = true
         val entry = draft(minor)
-        val copy = alsoBookId?.let { entry.copy(bookId = it, party = book?.name.orEmpty(), due = null) }
-        model.save(entry, copy) {
+        val copy = alsoBookId?.let { entry.copy(bookId = it, party = book?.name.orEmpty(), due = null, settlesId = null) }
+        model.save(entry, copy, every) {
             isSaving = false
             if (addAnother) {
                 amount = ""
                 party = ""
                 remark = ""
                 dueEpochDay = null
+                settlesId = null
+                every = null
                 attachments = emptyList()
                 readings.clear()
                 settledSuggestion = null
@@ -257,6 +266,12 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
                 OutlinedButton({ dialog = EntryDialog.TIME }) { Text(minuteOfDay?.let(::readableTime) ?: "Now") }
             }
             if (kind == BookKind.PERSON) {
+                MatchPicker(model, bookId, entryId, isIn, settlesId, settings) { chosen, left ->
+                    settlesId = chosen
+                    if (left != null && amount.isEmpty()) amount = Money.toInput(left)
+                    showAmountError = false
+                    isChanged = true
+                }
                 val due = dueEpochDay?.let(LocalDate::ofEpochDay)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton({ dialog = EntryDialog.DUE }) {
@@ -282,6 +297,21 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
             SuggestingField("Payment mode", mode, (usedModes + starterModes).distinct()) {
                 mode = it
                 isChanged = true
+            }
+            if (entryId == 0L) {
+                Column {
+                    Picker(
+                        every?.label ?: "Does not repeat", every != null,
+                        listOf("Does not repeat" to { every = null }) + Every.entries.map { it.label to { every = it; isChanged = true } },
+                    )
+                    every?.let { chosen ->
+                        val next = Repeat.of(draft(1), chosen, LocalDate.now()).next
+                        Text(
+                            "Adds itself again on ${next.readable()}, without attached files. Change or stop it in Settings.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
             val cashBooks = books.orEmpty().filter { it.kind == BookKind.BUSINESS }
             if (kind == BookKind.PERSON && entryId == 0L && cashBooks.isNotEmpty()) {
@@ -371,6 +401,40 @@ fun EntryScreen(model: AppViewModel, bookId: Long, entryId: Long, startsAsIn: Bo
             }
         }
         null -> Unit
+    }
+}
+
+/**
+ * Which unpaid entry this one pays. Shown only when there is something to pay, or a choice made earlier.
+ * [onPick] also gets what is still unpaid of the chosen entry.
+ */
+@Composable
+private fun MatchPicker(
+    model: AppViewModel, bookId: Long, entryId: Long, isIn: Boolean, chosen: Long?, settings: Settings,
+    onPick: (Long?, Long?) -> Unit,
+) {
+    val entries by remember(bookId) { model.entries(bookId) }.collectAsStateWithLifecycle(emptyList())
+    // Without this entry itself, so what it already pays can be chosen again.
+    val others = entries.filter { it.id != entryId }
+    val unpaid = remember(entries, entryId) { Debts.of(others, LocalDate.now()).unpaid }
+    val open = others.filter { it.isIn != isIn && (unpaid[it.id] ?: 0) > 0 }.sortedBy { it.date }
+    val current = others.firstOrNull { it.id == chosen && it.isIn != isIn }
+    if (open.isEmpty() && current == null) return
+    fun name(entry: Entry) = "${debtTitle(entry, BookKind.PERSON)}, ${entry.date.readable()}"
+    Column {
+        Picker(
+            current?.let { "Pays ${name(it)}" } ?: "Pays the oldest first", current != null,
+            listOf("Pays the oldest first" to { onPick(null, null) }) + open.map { entry ->
+                val left = unpaid.getValue(entry.id)
+                "${name(entry)}: ${settings.format(left)} unpaid" to { onPick(entry.id, left) }
+            },
+        )
+        if (current != null) {
+            Text(
+                "Anything above that amount goes to the oldest unpaid entry.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

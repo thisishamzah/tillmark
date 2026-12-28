@@ -21,6 +21,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.tillmark.core.Attachment
 import com.tillmark.core.BookKind
 import com.tillmark.core.Entry
+import com.tillmark.core.Every
+import com.tillmark.core.Repeat
 import java.time.LocalDate
 import kotlinx.coroutines.flow.Flow
 
@@ -57,6 +59,8 @@ data class EntryEntity(
     val category: String,
     val mode: String,
     val dueEpochDay: Long? = null,
+    /** Not a foreign key, so Undo after deleting the paid entry finds the match again. */
+    val settlesId: Long? = null,
 )
 
 @Entity(
@@ -98,6 +102,49 @@ data class LimitEntity(
     val amountMinor: Long,
 )
 
+@Entity(
+    tableName = "repeats",
+    foreignKeys = [
+        ForeignKey(
+            entity = BookEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["bookId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("bookId")],
+)
+data class RepeatEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val bookId: Long,
+    val every: Every,
+    val startEpochDay: Long,
+    val done: Int,
+    val isIn: Boolean,
+    val amountMinor: Long,
+    val minuteOfDay: Int,
+    val party: String,
+    val remark: String,
+    val category: String,
+    val mode: String,
+    val dueEpochDay: Long?,
+)
+
+fun RepeatEntity.toRepeat() = LocalDate.ofEpochDay(startEpochDay).let { start ->
+    Repeat(
+        id, every, start, done,
+        Entry(
+            0, bookId, isIn, amountMinor, start, minuteOfDay, party, remark, category, mode,
+            due = dueEpochDay?.let(LocalDate::ofEpochDay),
+        ),
+    )
+}
+
+fun Repeat.toEntity() = RepeatEntity(
+    id, entry.bookId, every, start.toEpochDay(), done, entry.isIn, entry.amountMinor, entry.minuteOfDay,
+    entry.party, entry.remark, entry.category, entry.mode, entry.due?.toEpochDay(),
+)
+
 data class EntryWithAttachments(
     @Embedded val entry: EntryEntity,
     @Relation(parentColumn = "id", entityColumn = "entryId") val attachments: List<AttachmentEntity>,
@@ -116,10 +163,12 @@ fun EntryWithAttachments.toEntry() = Entry(
     entry.id, entry.bookId, entry.isIn, entry.amountMinor, LocalDate.ofEpochDay(entry.epochDay), entry.minuteOfDay,
     entry.party, entry.remark, entry.category, entry.mode,
     attachments.sortedBy { it.id }.map { Attachment(it.file, it.name) }, entry.dueEpochDay?.let(LocalDate::ofEpochDay),
+    entry.settlesId,
 )
 
 fun Entry.toEntity() = EntryEntity(
     id, bookId, isIn, amountMinor, date.toEpochDay(), minuteOfDay, party, remark, category, mode, due?.toEpochDay(),
+    settlesId,
 )
 
 @Dao
@@ -179,6 +228,42 @@ interface LedgerDao {
 
     @Query("DELETE FROM limits WHERE bookId = :bookId AND category = :category")
     suspend fun removeLimit(bookId: Long, category: String)
+
+    @Query("SELECT * FROM repeats")
+    fun repeats(): Flow<List<RepeatEntity>>
+
+    @Query("SELECT * FROM repeats")
+    suspend fun repeatsNow(): List<RepeatEntity>
+
+    @Upsert
+    suspend fun setRepeat(repeat: RepeatEntity)
+
+    @Query("DELETE FROM repeats WHERE id = :id")
+    suspend fun deleteRepeat(id: Long)
+
+    /** Adds every entry that has come due and moves its repeat along, both or neither. */
+    @Transaction
+    suspend fun addRepeats(today: LocalDate): List<Entry> = repeatsNow().flatMap { row ->
+        val (entries, moved) = row.toRepeat().catchUp(today)
+        if (entries.isNotEmpty()) {
+            entries.forEach { insertEntry(it.toEntity()) }
+            setRepeat(moved.toEntity())
+            touchBook(row.bookId, System.currentTimeMillis())
+        }
+        entries
+    }
+
+    @Transaction
+    suspend fun saveRepeating(entry: Entry, repeat: Repeat) {
+        saveEntry(entry)
+        setRepeat(repeat.toEntity())
+    }
+
+    @Query("UPDATE entries SET settlesId = :settlesId WHERE id = :id")
+    suspend fun setSettles(id: Long, settlesId: Long)
+
+    @Query("SELECT * FROM entries")
+    suspend fun allEntriesNow(): List<EntryEntity>
 
     @Query("SELECT mode FROM entries WHERE mode != '' GROUP BY mode ORDER BY COUNT(*) DESC LIMIT 50")
     fun modes(): Flow<List<String>>
@@ -271,13 +356,31 @@ private val kindsAndLimits = object : Migration(2, 3) {
     }
 }
 
-@Database(entities = [BookEntity::class, EntryEntity::class, AttachmentEntity::class, LimitEntity::class], version = 3)
+/** Version 3 had no repeating entries, and payments could not be matched to an entry. */
+private val repeatsAndMatches = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE entries ADD COLUMN `settlesId` INTEGER")
+        db.execSQL(
+            "CREATE TABLE `repeats` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `bookId` INTEGER NOT NULL, " +
+                "`every` TEXT NOT NULL, `startEpochDay` INTEGER NOT NULL, `done` INTEGER NOT NULL, `isIn` INTEGER NOT NULL, " +
+                "`amountMinor` INTEGER NOT NULL, `minuteOfDay` INTEGER NOT NULL, `party` TEXT NOT NULL, `remark` TEXT NOT NULL, " +
+                "`category` TEXT NOT NULL, `mode` TEXT NOT NULL, `dueEpochDay` INTEGER, " +
+                "FOREIGN KEY(`bookId`) REFERENCES `books`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)",
+        )
+        db.execSQL("CREATE INDEX `index_repeats_bookId` ON `repeats` (`bookId`)")
+    }
+}
+
+@Database(
+    entities = [BookEntity::class, EntryEntity::class, AttachmentEntity::class, LimitEntity::class, RepeatEntity::class],
+    version = 4,
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): LedgerDao
 
     companion object {
         fun open(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "tillmark.db")
-                .addMigrations(receiptsToAttachments, kindsAndLimits).build()
+                .addMigrations(receiptsToAttachments, kindsAndLimits, repeatsAndMatches).build()
     }
 }

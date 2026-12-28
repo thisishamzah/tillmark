@@ -10,10 +10,12 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -33,6 +35,11 @@ fun TillmarkNavigation(model: AppViewModel) {
             )
             if (result == SnackbarResult.ActionPerformed) message.undo?.invoke()
         }
+    }
+    val wantsLedger by model.wantsLedger.collectAsStateWithLifecycle()
+    LaunchedEffect(wantsLedger) {
+        // An entry that is being typed stays open. The ledger is shown once it is closed.
+        if (wantsLedger && nav.currentDestination?.route?.startsWith("entry") != true) nav.popBackStack("books", inclusive = false)
     }
     val id = navArgument("id") { type = NavType.LongType }
 
@@ -55,6 +62,7 @@ fun TillmarkNavigation(model: AppViewModel) {
                     onBack = { nav.popBackStack("books", inclusive = false) },
                     onAdd = { isIn -> nav.navigate("entry/$bookId/0/$isIn") },
                     onEdit = { nav.navigate("entry/$bookId/${it.id}/${it.isIn}") },
+                    onRepeats = { nav.navigate("repeats") },
                     onSettle = { balance -> nav.navigate("entry/$bookId/0/${balance < 0}?amount=${abs(balance)}") },
                 )
             }
@@ -87,9 +95,11 @@ fun TillmarkNavigation(model: AppViewModel) {
                 SettingsScreen(
                     model,
                     onCurrency = { nav.navigate("currency") },
+                    onRepeats = { nav.navigate("repeats") },
                     onBack = { nav.popBackStack("books", inclusive = false) },
                 )
             }
+            composable("repeats") { RepeatsScreen(model, onBack = { nav.popBackStack("repeats", inclusive = true) }) }
             composable("currency") {
                 CurrencyScreen(model, onBack = { nav.popBackStack("settings", inclusive = false) })
             }

@@ -26,6 +26,8 @@ data class Entry(
     val attachments: List<Attachment> = emptyList(),
     /** When a debt is meant to be paid. Only used in a person's book. */
     val due: LocalDate? = null,
+    /** The entry this one pays, when the person chose it. Otherwise it pays the oldest first. */
+    val settlesId: Long? = null,
 ) {
     val signedMinor: Long get() = if (isIn) amountMinor else -amountMinor
 }

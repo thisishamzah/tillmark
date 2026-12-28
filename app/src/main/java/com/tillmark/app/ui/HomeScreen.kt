@@ -13,6 +13,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -46,6 +47,14 @@ fun HomeScreen(
     var spendingBook by rememberSaveable { mutableStateOf<Long?>(null) }
     val spendingBooks = books.orEmpty().filter { it.kind == BookKind.PERSONAL }
     val openSpendingBook = spendingBooks.firstOrNull { it.id == spendingBook } ?: spendingBooks.firstOrNull()
+
+    val wantsLedger by model.wantsLedger.collectAsStateWithLifecycle()
+    LaunchedEffect(wantsLedger) {
+        if (wantsLedger) {
+            tab = Tab.LEDGER
+            model.wantsLedger.value = false
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -88,7 +97,7 @@ fun HomeScreen(
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (tab) {
                 Tab.BOOKS -> BooksTab(all, settings, onOpen, onOverview)
-                Tab.LEDGER -> LedgerTab(all, entries ?: return@Box, settings, onOpen)
+                Tab.LEDGER -> LedgerTab(model, all, entries ?: return@Box, settings, onOpen)
                 Tab.SPENDING -> SpendingTab(
                     model, openSpendingBook, spendingBooks, entries ?: return@Box, Owed.of(all), settings,
                     onChoose = { spendingBook = it }, onOpen = onOpen, onEdit = onEdit,

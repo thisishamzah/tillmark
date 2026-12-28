@@ -14,8 +14,8 @@ android {
         applicationId = "com.tillmark.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.4.0"
+        versionCode = 6
+        versionName = "1.5.0"
         // Phones. The text reader ships native code for each kind of processor.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -71,6 +71,8 @@ dependencies {
     implementation(libs.navigation.compose)
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
+    implementation(libs.work)
+    implementation(libs.biometric.compose)
     implementation(libs.mlkit.text)
     implementation(libs.anthropic)
     // The Claude library brings an older one than the app's Kotlin.
@@ -79,6 +81,7 @@ dependencies {
     debugImplementation(libs.compose.ui.test.manifest)
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test)
+    testImplementation(libs.work.testing)
     testImplementation(libs.robolectric)
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)

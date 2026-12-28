@@ -30,20 +30,34 @@ data class Debt(
 }
 
 object Debts {
-    /** Works through one person's entries. Every payment clears the oldest unpaid entries first. */
+    /**
+     * Works through one person's entries. A payment first clears the entry it was matched to.
+     * Whatever is left of it, and every other payment, clears the oldest unpaid entries first.
+     */
     fun of(entries: List<Entry>, today: LocalDate): Debt {
+        val inOrder = entries.sortedWith(Ledger.oldestFirst)
+        val byId = entries.associateBy { it.id }
+        val open = entries.associateTo(mutableMapOf()) { it.id to it.amountMinor }
         val left = mutableMapOf<Long, Long>()
+        for (payment in inOrder) {
+            // The chosen entry may since have been deleted, moved or turned around.
+            val target = payment.settlesId?.let(byId::get)?.takeIf { it.isIn != payment.isIn } ?: continue
+            val paid = minOf(open.getValue(payment.id), open.getValue(target.id))
+            open[payment.id] = open.getValue(payment.id) - paid
+            open[target.id] = open.getValue(target.id) - paid
+            left[target.id] = 0
+        }
         // Everything waiting here runs in one direction, because the opposite direction clears it.
         val waiting = ArrayDeque<Entry>()
-        for (entry in entries.sortedWith(Ledger.oldestFirst)) {
-            var rest = entry.amountMinor
+        for (entry in inOrder) {
+            var rest = open.getValue(entry.id)
             while (rest > 0) {
                 val oldest = waiting.firstOrNull()?.takeIf { it.isIn != entry.isIn } ?: break
-                val open = left.getValue(oldest.id)
-                val paid = minOf(open, rest)
-                left[oldest.id] = open - paid
+                val unpaid = left.getValue(oldest.id)
+                val paid = minOf(unpaid, rest)
+                left[oldest.id] = unpaid - paid
                 rest -= paid
-                if (paid == open) waiting.removeFirst()
+                if (paid == unpaid) waiting.removeFirst()
             }
             if (rest > 0) {
                 left[entry.id] = rest

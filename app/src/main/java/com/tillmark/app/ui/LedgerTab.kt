@@ -21,6 +21,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.tillmark.app.AppViewModel
 import com.tillmark.app.data.BookSummary
 import com.tillmark.app.data.Settings
 import com.tillmark.core.BookKind
@@ -42,7 +43,7 @@ private enum class Standing(val label: String, val includes: (Debt) -> Boolean) 
 
 /** Everyone with a running account, those with late payments first and then the largest debts. */
 @Composable
-fun LedgerTab(books: List<BookSummary>, entries: List<Entry>, settings: Settings, onOpen: (Long) -> Unit) {
+fun LedgerTab(model: AppViewModel, books: List<BookSummary>, entries: List<Entry>, settings: Settings, onOpen: (Long) -> Unit) {
     var standing by rememberSaveable { mutableStateOf(Standing.ALL) }
     var query by rememberSaveable { mutableStateOf("") }
     val today = LocalDate.now()
@@ -71,6 +72,9 @@ fun LedgerTab(books: List<BookSummary>, entries: List<Entry>, settings: Settings
                     )
                 }
             }
+        }
+        if (settings.alerts && people.any { it.debt.nextDue != null || it.debt.overdueSince != null }) {
+            item { AlertsCard { model.updateSettings(settings.copy(alerts = false)) } }
         }
         if (people.isEmpty()) {
             item {

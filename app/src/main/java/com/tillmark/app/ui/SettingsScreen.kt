@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -22,6 +23,7 @@ import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -38,10 +40,11 @@ import com.tillmark.app.R
 import com.tillmark.app.data.Settings
 import com.tillmark.core.Grouping
 import java.time.LocalDate
+import java.time.ZoneId
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(model: AppViewModel, onCurrency: () -> Unit, onBack: () -> Unit) {
+fun SettingsScreen(model: AppViewModel, onCurrency: () -> Unit, onRepeats: () -> Unit, onBack: () -> Unit) {
     val settings by model.settings.collectAsStateWithLifecycle()
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
         it?.let(model::exportBackup)
@@ -81,19 +84,109 @@ fun SettingsScreen(model: AppViewModel, onCurrency: () -> Unit, onBack: () -> Un
                     }
                 }
             }
-            ReceiptReading(model, settings)
-            Text("Backup", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleLarge)
+            Text("Every day", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleLarge)
+            Alerts(model, settings)
+            OutlinedButton(onRepeats, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Repeating entries") }
+            Text("Lock", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleLarge)
+            Lock(model, settings)
+            AutomaticBackup(model)
+            Text("Backup by hand", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleLarge)
             Text(
-                "Your books live on this phone. A backup is one file with every book, entry and attached file, " +
-                    "but not your API key. " +
-                    "Keep it in your cloud drive or send it to another phone. Opening a backup adds its books " +
-                    "next to the ones already here.",
+                "One file with every book, entry and attached file, but not your API key. Opening a backup, also an " +
+                    "automatic one, adds its books next to the ones already here.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Button({ save.launch("Tillmark ${LocalDate.now()}.zip") }) { Text("Save a backup") }
             OutlinedButton({ open.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("Open a backup") }
+            ReceiptReading(model, settings)
         }
     }
+}
+
+@Composable
+private fun SwitchRow(title: String, body: String, isOn: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().toggleable(isOn, role = Role.Switch, onValueChange = onChange).padding(vertical = 6.dp),
+        Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(body, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        }
+        Switch(isOn, null)
+    }
+}
+
+@Composable
+private fun Alerts(model: AppViewModel, settings: Settings) {
+    val (isAllowed, ask) = rememberNotificationAccess()
+    SwitchRow(
+        "Tell me when money is due",
+        if (settings.alerts && !isAllowed) "Android is blocking notifications from Tillmark. Turn this on to allow them."
+        else "The day before, on the day, and a week later if it is still unpaid. Usually in the morning.",
+        settings.alerts && isAllowed,
+    ) { isOn ->
+        model.updateSettings(settings.copy(alerts = isOn))
+        if (isOn && !isAllowed) ask()
+    }
+}
+
+@Composable
+private fun Lock(model: AppViewModel, settings: Settings) {
+    val canLock = model.canLock()
+    val change = rememberPhoneCheck("Change the app lock", model::show) {
+        model.settings.value.let { model.updateSettings(it.copy(locks = !it.locks)) }
+    }
+    SwitchRow(
+        "Lock Tillmark",
+        when {
+            !canLock && settings.locks -> "The lock does nothing until this phone has a screen lock of its own again."
+            !canLock -> "Set a PIN, pattern or fingerprint in your phone's settings first."
+            else -> "Asks for your phone's fingerprint, face or PIN after 30 seconds away."
+        },
+        settings.locks,
+    ) {
+        if (canLock) change() else if (settings.locks) model.updateSettings(settings.copy(locks = false)) else {
+            model.show("This phone has no screen lock yet")
+        }
+    }
+}
+
+@Composable
+private fun AutomaticBackup(model: AppViewModel) {
+    val state by model.autoBackup.collectAsStateWithLifecycle()
+    val choose = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
+        it?.let(model::startAutoBackup)
+    }
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val pick = { choose.launch("Tillmark automatic backup.zip") }
+    Text("Automatic backup", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleLarge)
+    val now = state
+    if (now == null) {
+        Text(
+            "Saves everything to one file each day, so a lost phone doesn't mean lost books. On the next screen, open the " +
+                "menu and choose Google Drive or another cloud drive, not this phone.",
+            color = quiet,
+        )
+        Button(pick) { Text("Choose where to keep it") }
+        return
+    }
+    val saved = now.savedAt?.atZone(ZoneId.systemDefault())
+        ?.let { "Last saved: ${it.toLocalDate().readable()}, ${readableTime(it.hour * 60 + it.minute)}." }
+    Text(now.name, style = MaterialTheme.typography.bodyLarge)
+    if (saved != null) Text(saved, color = quiet)
+    val problem = when {
+        now.hasFailed -> "The last try didn't work. If this goes on, choose the place again."
+        now.isOnThisPhone -> "This file is on this phone, so losing the phone loses it too. Choose a cloud drive instead."
+        else -> null
+    }
+    if (problem != null) Text(problem, color = MaterialTheme.colorScheme.error)
+    Text("Anyone who can open that file can read your books.", color = quiet, style = MaterialTheme.typography.bodyMedium)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(model::backUpNow) { Text("Back up now") }
+        OutlinedButton(pick) { Text("Change place") }
+    }
+    TextButton(model::stopAutoBackup) { Text("Stop automatic backup") }
 }
 
 @Composable
