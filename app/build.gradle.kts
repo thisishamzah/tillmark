@@ -20,12 +20,16 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
-    // Kept in the project so test builds from any computer can update each other. Not for the Play Store.
-    signingConfigs.getByName("debug") {
-        storeFile = file("debug.keystore")
-        storePassword = "android"
-        keyAlias = "androiddebugkey"
-        keyPassword = "android"
+    // With this key, which is kept outside the repository, a build can update the app already on a phone.
+    // Without it, Android's own test key is used. Neither is for the Play Store.
+    val sharedKey = file("debug.keystore")
+    if (sharedKey.exists()) {
+        signingConfigs.getByName("debug") {
+            storeFile = sharedKey
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {

@@ -20,3 +20,5 @@ Open the folder in Android Studio and press Run, or with the Android SDK install
     ./gradlew :core:test :app:assembleDebug
 
 The APK is written to `app/build/outputs/apk/debug/`.
+
+The signing key is not in this repository. Copy it to `app/debug.keystore` to build an update for a phone that already has the app. Without it the build still works, but that phone must uninstall the app first, which deletes its books.
