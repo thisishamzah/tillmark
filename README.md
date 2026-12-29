@@ -100,6 +100,10 @@ Never put an API key inside the app: anyone can take it out of the APK.
 
 A personal project, written largely with AI. These parts pass their automated tests but have not been confirmed on a real phone yet: the app lock, due date alerts, automatic backup to a cloud drive, and reading receipts. It is in English only, and books can't be shared between people or phones. Bug reports are welcome.
 
-No licence has been chosen yet, so for now the code is here to read, not to reuse.
+## Licence
+
+Tillmark is free software under the [GNU General Public License, version 3](LICENSE). You may use, study, share and change it; if you distribute a changed version, its source must be available under the same licence. It comes without any warranty.
+
+The app also contains Google's ML Kit, which is not free software. [THIRD_PARTY.md](THIRD_PARTY.md) lists everything Tillmark uses from others, and what that means if you want to pass on your own build.
 
 Tillmark is not affiliated with Google, WhatsApp, Anthropic or any other company whose app or service it can use.
